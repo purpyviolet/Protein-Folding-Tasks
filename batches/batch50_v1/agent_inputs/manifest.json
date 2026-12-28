@@ -4,9 +4,9 @@
   "batch": "bio_fold_data1k_batch50_20261228_001",
   "task_count": 50,
   "files": {
-    "set.json": "1eaf857b518901f73d1ff9110f33bf0e6dd57aa7a9daf1313b9e63174c7c1b1a",
-    "tasks.json": "d312b9fb02e4a0b3b45bed795f23e5f9d5e0834b553a783ff637d4f5a02bc1b0",
-    "tasks.jsonl": "3690335dd9e040be46c27ffd5cec3c4ee56f7b5956f196491183c1e6aab3d8ba",
+    "set.json": "5fe9f598fa6c84517b1fb07788ce70ff52397626e85f41f2991741d98eb8b356",
+    "tasks.json": "f66ab00a5d676bd0e3229f78e2ae68428c9169e991b54bfb40d3ccd7814b20a2",
+    "tasks.jsonl": "bf936d1ff42f5fef9c3b9cae609746b0bc18c15665292ab0c48dbd4a3ed84e69",
     "prompt.txt": "582f221355cd94fe0db14f5c62f2aa5367f7c2eb7bb7fe15dde5717816df957b"
   },
   "tasks": [
