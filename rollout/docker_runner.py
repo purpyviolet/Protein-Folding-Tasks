@@ -1,11 +1,12 @@
 """Dream-Folding-Bench compliant offline Docker container session runner.
 
-Reproduces the exact restricted container environment and child-supervision protocol
-used in Dream-Folding-Bench:
-  - Image: dfb-pilot:20261210-clean-v1 (pinned ID checked on start)
+Reproduces the restricted offline container environment and child-supervision protocol
+on top of the official Dream-Folding-Bench session image built via `docker/build.sh`:
+  - Default image: dream-folding-bench-session:1.0.0 (override via --image or DFB_SESSION_IMAGE)
   - --network none, --read-only, --cap-drop ALL, --security-opt no-new-privileges:true
   - --user 65534:65534, --memory 2g --memory-swap 2g, --pids-limit 64
   - --cpus 1 --cpuset-cpus <core>, tmpfs /tmp (128m) and /work (128m)
+  - Auto-detects official /opt/dfb/session-python/bin/python + /opt/dfb/evaluators/openmm
   - Sequential execute_python calls, 120s timeout, <= 100 KB code, harness_run_python helper
   - Per-step /work/model.pdb snapshots, events.jsonl, and sealed /work artifact collection
 """
@@ -27,8 +28,10 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from harness_child_protocol import VERSION as CHILD_SUPERVISION_VERSION, build, parse
 
-IMAGE = "dfb-pilot:20261210-clean-v1"
-IMAGE_ID = "sha256:01b1d55c32300bfb20d66f725a0befa2ed37c5c12eff95fd20af640b873e8a80"
+IMAGE = os.environ.get("DFB_SESSION_IMAGE", "dream-folding-bench-session:1.0.0")
+IMAGE_ID: str | None = None
+OFFICIAL_PYTHON = "/opt/dfb/session-python/bin/python"
+OFFICIAL_OPENMM = "/opt/dfb/evaluators/openmm"
 ACTION_SECONDS = 120
 MAX_CODE_BYTES = 100_000
 MAX_MODEL_BYTES = 2_000_000
@@ -114,6 +117,8 @@ class ContainerSession:
         self.container_name = f"{container_prefix}{task_id}_{secrets.token_hex(4)}"
         self.action_index = 0
         self.unknown_count = 0
+        self.python_bin = "python3"
+        self.pythonpath: str | None = None
         self.started = False
         self.finished = False
 
@@ -149,13 +154,15 @@ class ContainerSession:
 
         docker_cmd = [
             "docker", "run", "-d", "--name", self.container_name,
+            "--entrypoint", "",
             "--network", "none", "--read-only", "--cap-drop", "ALL",
             "--security-opt", "no-new-privileges:true", "--user", "65534:65534",
             "--memory", "2g", "--memory-swap", "2g", "--pids-limit", "64",
             "--cpus", "1", "--cpuset-cpus", str(self.cpu_core),
+            "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "HOME=/tmp", "-e", "TMPDIR=/tmp",
             "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777",
             "--tmpfs", "/work:rw,noexec,nosuid,nodev,size=128m,mode=1777",
-            self.image,
+            self.image, "sleep", "infinity",
         ]
         res = subprocess.run(docker_cmd, text=True, capture_output=True, timeout=30)
         self._append_event({
@@ -166,6 +173,26 @@ class ContainerSession:
         if res.returncode != 0:
             raise RuntimeError(f"docker run failed: {res.stderr}")
         self.started = True
+
+        # Auto-detect official Dream-Folding-Bench session Python & OpenMM path
+        probe = subprocess.run(
+            [
+                "docker", "exec", self.container_name, "sh", "-c",
+                f"if [ -x {OFFICIAL_PYTHON} ]; then echo {OFFICIAL_PYTHON}; "
+                "elif command -v python3 >/dev/null 2>&1; then command -v python3; "
+                "else command -v python; fi; "
+                f"if [ -d {OFFICIAL_OPENMM} ]; then echo {OFFICIAL_OPENMM}; fi",
+            ],
+            text=True, capture_output=True, timeout=15,
+        )
+        lines = [ln.strip() for ln in (probe.stdout or "").splitlines() if ln.strip()]
+        if lines:
+            self.python_bin = lines[0]
+        if len(lines) > 1:
+            self.pythonpath = lines[1]
+        spec["python_bin"] = self.python_bin
+        spec["pythonpath"] = self.pythonpath
+        save_json(self.run_dir / "task.json", spec)
         return spec
 
     def execute_python(self, code: str) -> dict:
@@ -195,12 +222,16 @@ class ContainerSession:
         obs_path = self.run_dir / f"child_observation_{idx:03d}.json"
         began = time.monotonic()
 
+        exec_cmd = ["docker", "exec", "-i", "-w", "/work"]
+        if self.pythonpath:
+            exec_cmd.extend(["-e", f"PYTHONPATH={self.pythonpath}"])
+        exec_cmd.extend([
+            self.container_name,
+            "timeout", "-k", "2", str(self.action_seconds), self.python_bin, "-u", "-",
+        ])
         try:
             res = subprocess.run(
-                [
-                    "docker", "exec", "-i", "-w", "/work", self.container_name,
-                    "timeout", "-k", "2", str(self.action_seconds), "python", "-u", "-",
-                ],
+                exec_cmd,
                 input=source, text=True, capture_output=True,
                 timeout=self.action_seconds + 8,
             )
@@ -359,9 +390,9 @@ class ContainerSession:
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser(description="Inspect Docker image pin for Dream-Folding-Bench rollout.")
-    ap.add_argument("--image", default=IMAGE)
-    ap.add_argument("--skip-id-check", action="store_true")
+    ap = argparse.ArgumentParser(description="Inspect official Dream-Folding-Bench Docker session image.")
+    ap.add_argument("--image", default=IMAGE, help=f"Official Dream-Folding-Bench session image (default: {IMAGE})")
+    ap.add_argument("--image-id", default=IMAGE_ID, help="Optional local Docker image sha256 pin")
     a = ap.parse_args()
-    info = verify_docker_image(a.image, None if a.skip_id_check else IMAGE_ID)
+    info = verify_docker_image(a.image, a.image_id)
     print(json.dumps({"ok": True, "image": a.image, "id": info["Id"]}, indent=2))

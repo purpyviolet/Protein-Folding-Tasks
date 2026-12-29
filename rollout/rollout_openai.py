@@ -11,7 +11,7 @@ Outputs:
                                     action_XXX.py, result_XXX.json, candidate_XXX.pdb,
                                     events.jsonl, manifest.json, artifacts/model.pdb,
                                     summary.json)
-  <out_dir>/submissions/<task_id>/model.pdb   Ready for examiner_only/grade_batch50.py
+  <out_dir>/submissions/<task_id>/model.pdb   Ready for examiner_only/grade_batch*.py
   <out_dir>/pending.txt             Tasks with tool_result_unknown or transport gaps (not zeroed)
 """
 import argparse
@@ -147,7 +147,7 @@ def run_single_task(
         sequence=task["sequence"],
         cpu_core=args.core,
         image=args.image,
-        expected_image_id=None if args.skip_image_id_check else IMAGE_ID,
+        expected_image_id=args.image_id,
     )
     session.start()
 
@@ -253,7 +253,7 @@ def run_single_task(
 
     status = "pending" if pending_reasons else ("completed" if finish_receipt.get("has_model_pdb") else "missing_submission")
 
-    # Copy sealed final model.pdb to submissions/<task_id>/model.pdb for examiner_only/grade_batch50.py
+    # Copy sealed final model.pdb to submissions/<task_id>/model.pdb for examiner_only/grade_batch*.py
     if status == "completed":
         src_pdb = run_dir / "artifacts/model.pdb"
         dst_dir = out_dir / "submissions" / tid
@@ -299,8 +299,8 @@ def main():
     ap.add_argument("--temperature", type=float, default=None)
     ap.add_argument("--max-turns", type=int, default=0, help="0 = unlimited until natural stop (benchmark default)")
     ap.add_argument("--http-timeout", type=int, default=300)
-    ap.add_argument("--image", default=IMAGE)
-    ap.add_argument("--skip-image-id-check", action="store_true")
+    ap.add_argument("--image", default=IMAGE, help=f"Official Dream-Folding-Bench session image (default: {IMAGE})")
+    ap.add_argument("--image-id", default=IMAGE_ID, help="Optional local Docker image sha256 pin")
     args = ap.parse_args()
 
     shard_idx, shard_total = (int(x) for x in args.shard.split("/"))

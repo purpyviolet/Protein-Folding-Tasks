@@ -1,6 +1,6 @@
 # Protein-Folding-Tasks
 
-与 **Dream-Folding-Bench** 执行协议及评分合同完全对齐的**生物蛋白质闭卷折叠题库、离线沙箱 Rollout 框架与独立考官评分工具**（面向大模型采轨迹与小模型 SFT / RL / OPD 蒸馏训练）。
+与 **Dream-Folding-Bench**（`closed-book` 闭卷协议）及评分合同完全对齐的**生物蛋白质闭卷折叠题库、离线 Rollout 工具与独立考官评分包**（面向大模型采轨迹与小模型 SFT / RL / OPD 蒸馏训练）。
 
 > **English documentation**: see [README.md](README.md).
 
@@ -28,41 +28,69 @@ Protein-Folding-Tasks/
 │   └── batch200_v1/               # 第二批：200 题（DF1K-B051–DF1K-B250，独立存放）
 │       ├── agent_inputs/          # 【模型/Rollout 端唯一可见目录】set.json, tasks.json/.jsonl, prompt.txt, manifest.json
 │       └── examiner_only/         # 【考官端专用！】含 grade_batch200.py、固定上游评分源码与 200 份参考 PDB
-├── rollout/                       # 合作者按 Benchmark 形式正常 Rollout 的开箱即用实现
-│   ├── README.zh-CN.md            # 详细接入指南（含 vLLM / OpenAI API / 自定义 CLI 接法）
-│   ├── check_env.py               # 一键容器环境与 OpenMM CPU Threads=1 夹具验收（0 GPU）
-│   ├── docker_runner.py           # 原版离线容器管理器（1 CPU / 2 GiB / 64 pids / 120s/step）
+├── rollout/                       # 可选：对接自定义 OpenAI/vLLM 端点的轻量 Rollout 驱动（直接复用官方 session 镜像）
+│   ├── README.zh-CN.md            # 详细接入指南（官方 ./dfb --docker 与自定义 OpenAI/vLLM 两种方式）
+│   ├── check_env.py               # 一键官方镜像与 OpenMM CPU Threads=1 夹具验收（0 GPU）
+│   ├── docker_runner.py           # 离线受限容器管理器（默认使用官方 dream-folding-bench-session:1.0.0）
 │   ├── rollout_openai.py          # 通用 OpenAI 兼容闭卷 Rollout 驱动（支持并发分片与 Skill 注入）
 │   └── harness_child_*.py         # 原版受监督子进程协议（supervised-python-children-v1）
 └── pipeline/                      # 三阶段解耦造题与失败关闭校验脚本（便于后续扩产至 1,000 题）
 ```
 
-> **安全边界提醒**：启动任何模型前，请先将对应批次的 `examiner_only/` 移出答题工作区（例如 `chmod 700 /examiner_only_batch200`），确保模型、CLI 工具与容器仅能读取 `agent_inputs/`。
+> **安全边界提醒**：使用自有 Agent 或 `rollout/` 跑题前，请先将对应批次的 `examiner_only/` 移出答题工作区（例如 `chmod 700 /examiner_only_batch200`），确保模型、CLI 工具与容器仅能读取 `agent_inputs/`。（若使用官方 `./dfb --docker`，其考官端与会话容器已原生隔离 `references/`。）
 
 ---
 
-## 三、快速开始（合作者端）
+## 三、快速开始（使用 Dream-Folding-Bench 官方 Docker Closed-Book 环境）
 
-### 1. 验收离线 Docker 容器环境（0 GPU / 0 API）
+### 1. 按官方仓库构建标准 Docker 镜像
 
-确认已加载镜像 `dfb-pilot:20261210-clean-v1`（`sha256:01b1d55c32300bfb20d66f725a0befa2ed37c5c12eff95fd20af640b873e8a80`），然后用任意空闲 CPU 核运行夹具自检：
+直接拉取 [google-research/dream-folding-bench](https://github.com/google-research/dream-folding-bench) 官方仓库（固定 commit `9155eb6b33553d38b9bc377331c68e477ec54b61`，版本 `1.0.0`）并按官方流程一键构建：
 
 ```bash
-python3 rollout/check_env.py --core 16
+git clone -c core.autocrlf=false https://github.com/google-research/dream-folding-bench.git
+cd dream-folding-bench
+git switch --detach 9155eb6b33553d38b9bc377331c68e477ec54b61
+docker/build.sh          # 构建官方 dream-folding-bench:1.0.0 与 dream-folding-bench-session:1.0.0
+docker/check_image.sh    # 可选：运行官方镜像完整性自检
 ```
 
-### 2. 运行闭卷 Rollout（以第二批 `batch200_v1` 为例；跑第一批只需改为 `batch50_v1`）
+> 闭卷模式（`--setting closed-book`）**无需下载** PDB 镜像或序列数据库，构建完官方镜像即可直接运行。
+
+### 2A. 推荐方式：直接用官方 `./dfb --docker` 跑闭卷评测
+
+本仓库每个批次的 `agent_inputs/set.json` 与官方 `dfbench/datasets.py` 格式完全一致。将 `set.json` 与 `examiner_only/references/` 放入标准数据集目录即可直接接入官方 `--setting closed-book`（官方框架自动把 `references/` 严格留在考官侧，答题会话不可见）：
 
 ```bash
-# 示例：4 路分片并发，每路绑定一个独占逻辑核
+# 以第二批 batch200_v1 为例（跑第一批只需替换为 batch50_v1）
+mkdir -p /path/to/dfb_datasets/batch200_v1
+cp /path/to/Protein-Folding-Tasks/batches/batch200_v1/agent_inputs/set.json /path/to/dfb_datasets/batch200_v1/set.json
+cp -r /path/to/Protein-Folding-Tasks/batches/batch200_v1/examiner_only/references /path/to/dfb_datasets/batch200_v1/references
+
+# 1 题快速烟测（0 API 费用，验证闭卷链路）
+./dfb --docker run -a baseline-extended -m none -d /path/to/dfb_datasets/batch200_v1 --setting closed-book --targets DF1K-B051 --minutes 1
+
+# 正式闭卷 Rollout（支持 --isolation sandbox 或 --isolation container）
+./dfb --docker run -a <agent> -m <provider/model> -d /path/to/dfb_datasets/batch200_v1 --setting closed-book
+```
+
+### 2B. 备选方式：使用 `rollout/` 对接自定义 OpenAI/vLLM 服务（复用官方 session 镜像）
+
+若需直接对接本地 vLLM 或任意 OpenAI 兼容 `/v1/chat/completions` 接口，可使用本仓库 `rollout/`，默认直接启动第 1 步构建出的官方会话镜像 `dream-folding-bench-session:1.0.0`：
+
+```bash
+# 1) 验证官方会话镜像与 OpenMM CPU Threads=1（0 GPU / 0 API）
+python3 rollout/check_env.py --core 16
+
+# 2) 运行闭卷 Rollout（以第二批 batch200_v1 为例；跑第一批改为 batch50_v1）
 python3 rollout/rollout_openai.py   --tasks batches/batch200_v1/agent_inputs/tasks.json   --out-dir /path/to/rollout_out_batch200   --base-url http://127.0.0.1:8000/v1   --api-key EMPTY   --model <model_name>   --core 16   --shard 0/4   --max-tokens 16384
 ```
 
 - 如需做 `native` vs `Skill` 配对实验，加 `--skill-file <path/to/SKILL.md>` 即可；
 - 每题完整轨迹落盘至 `/path/to/rollout_out_batch200/runs/<task_id>/`（含 `messages.jsonl`、`action_XXX.py`、`result_XXX.json`、`candidate_XXX.pdb`、`artifacts/model.pdb`），并自动整理提交至 `/path/to/rollout_out_batch200/submissions/<task_id>/model.pdb`，网络/工具未知缺口自动记入 `pending.txt`（保留 `pending` 不补零）。
-- 接入自有 CLI / Harness 请参考 [rollout/README.zh-CN.md](rollout/README.zh-CN.md)。
+- 详细参数与自有 CLI 接入方式见 [rollout/README.zh-CN.md](rollout/README.zh-CN.md)。
 
-### 3. 考官端独立官方判分
+### 3. 考官端独立官方判分（适用于方式 2B 或外部提交重评）
 
 ```bash
 # 1) 校验该批次文件完整性（Linux LF 哈希）

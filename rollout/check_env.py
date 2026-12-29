@@ -53,8 +53,8 @@ print(json.dumps({
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--core", type=int, required=True, help="Free CPU core ID for fixture container")
-    ap.add_argument("--image", default=IMAGE)
-    ap.add_argument("--skip-image-id-check", action="store_true")
+    ap.add_argument("--image", default=IMAGE, help=f"Docker image built via official Dream-Folding-Bench docker/build.sh (default: {IMAGE})")
+    ap.add_argument("--image-id", default=IMAGE_ID, help="Optional local Docker image sha256 pin")
     args = ap.parse_args()
 
     td = Path(tempfile.mkdtemp(prefix="pft_env_check_"))
@@ -65,7 +65,7 @@ def main():
             sequence="ACDEFGHIK",
             cpu_core=args.core,
             image=args.image,
-            expected_image_id=None if args.skip_image_id_check else IMAGE_ID,
+            expected_image_id=args.image_id,
         )
         sess.start()
         try:
