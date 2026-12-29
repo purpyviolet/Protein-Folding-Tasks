@@ -10,9 +10,10 @@ Zero coordinate downloads locally. Enforces:
   - Retains top backups per cell in candidate_backups.json in case remote bond geometry check rejects #1
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import random
 import time
@@ -382,6 +383,26 @@ def matches_cell_rules(pe: dict, cell: dict, gfilters: dict) -> dict | None:
     return None
 
 
+def _screen_candidate_worker(args):
+    cand, used_seqs, protected = args
+    seq = cand["sequence"]
+    for _, prev_seq in used_seqs:
+        if seq == prev_seq or seq in prev_seq or prev_seq in seq:
+            return None
+        if smith_waterman_screen(seq, prev_seq)["flag"]:
+            return None
+    scr_casp = screen_sequence_against_cohort(seq, protected["casp53"])
+    if not scr_casp["passed"]:
+        return None
+    scr_ctrl = screen_sequence_against_cohort(seq, protected["controls16"])
+    if not scr_ctrl["passed"]:
+        return None
+    scr_prev = screen_sequence_against_cohort(seq, protected["preview5"])
+    if not scr_prev["passed"]:
+        return None
+    return (cand, scr_casp, scr_ctrl, scr_prev)
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--grid", type=Path, required=True)
@@ -438,52 +459,66 @@ def main():
 
         print(f"Topping up {len(failed_sids)} failed slots: {failed_sids}", flush=True)
         for sid in failed_sids:
-            cell = backups[sid][0]["cell"]
+            base_cell = dict(backups[sid][0]["cell"])
+            attempts_cells = [base_cell]
+            # Fallback if a very tight knob/length/arch cell is exhausted in RCSB:
+            relaxed = dict(base_cell)
+            relaxed["knob_params"] = {}
+            relaxed["max_resolution_angstrom"] = max(3.0, float(base_cell.get("max_resolution_angstrom", 2.5)))
+            if base_cell.get("cath_class") == "3" and base_cell.get("cath_arch_prefixes"):
+                relaxed["cath_arch_prefixes"] = ["3.10", "3.30", "3.50", "3.60", "3.90"]
+            attempts_cells.append(relaxed)
+
             new_cands = []
-            for page in range(args.max_pages):
-                entity_ids = search_rcsb_cell(cell, gfilters, rows=args.search_rows, start=page * args.search_rows)
-                if not entity_ids:
-                    break
-                entities = fetch_entities_graphql(entity_ids)
-                for pe in entities:
-                    cand = matches_cell_rules(pe, cell, gfilters)
-                    if not cand:
-                        continue
-                    src = cand["source"]
-                    pdb = src["pdb_id"]
-                    if pdb in used_pdbs:
-                        continue
-                    uids = set(src["uniprot_ids"])
-                    if uids & used_uniprots:
-                        continue
-                    seq = cand["sequence"]
-                    if any(seq == ps or seq in ps or ps in seq or smith_waterman_screen(seq, ps)["flag"] for _, ps in used_seqs):
-                        continue
-                    sc1 = screen_sequence_against_cohort(seq, protected["casp53"])
-                    if not sc1["passed"]:
-                        continue
-                    sc2 = screen_sequence_against_cohort(seq, protected["controls16"])
-                    if not sc2["passed"]:
-                        continue
-                    sc3 = screen_sequence_against_cohort(seq, protected["preview5"])
-                    if not sc3["passed"]:
-                        continue
-                    seed_rec = {
-                        "schema": "bio-fold-data1k-seed-v1",
-                        "seed_id": sid,
-                        "grid_name": grid["grid_name"],
-                        "grid_sha256": grid_sha,
-                        "cell": cell,
-                        **cand,
-                        "anti_leakage": {"casp53": sc1, "controls16": sc2, "preview5": sc3, "all_passed": True},
-                    }
-                    new_cands.append(seed_rec)
-                    used_pdbs.add(pdb)
-                    used_uniprots.update(uids)
-                    used_seqs.append((sid, seq))
+            used_cell = base_cell
+            for cell in attempts_cells:
+                used_cell = cell
+                for page in range(args.max_pages):
+                    entity_ids = search_rcsb_cell(cell, gfilters, rows=args.search_rows, start=page * args.search_rows)
+                    if not entity_ids:
+                        break
+                    entities = fetch_entities_graphql(entity_ids)
+                    for pe in entities:
+                        cand = matches_cell_rules(pe, cell, gfilters)
+                        if not cand:
+                            continue
+                        src = cand["source"]
+                        pdb = src["pdb_id"]
+                        if pdb in used_pdbs:
+                            continue
+                        uids = set(src["uniprot_ids"])
+                        if uids & used_uniprots:
+                            continue
+                        seq = cand["sequence"]
+                        if any(seq == ps or seq in ps or ps in seq or smith_waterman_screen(seq, ps)["flag"] for _, ps in used_seqs):
+                            continue
+                        sc1 = screen_sequence_against_cohort(seq, protected["casp53"])
+                        if not sc1["passed"]:
+                            continue
+                        sc2 = screen_sequence_against_cohort(seq, protected["controls16"])
+                        if not sc2["passed"]:
+                            continue
+                        sc3 = screen_sequence_against_cohort(seq, protected["preview5"])
+                        if not sc3["passed"]:
+                            continue
+                        seed_rec = {
+                            "schema": "bio-fold-data1k-seed-v1",
+                            "seed_id": sid,
+                            "grid_name": grid["grid_name"],
+                            "grid_sha256": grid_sha,
+                            "cell": used_cell,
+                            **cand,
+                            "anti_leakage": {"casp53": sc1, "controls16": sc2, "preview5": sc3, "all_passed": True},
+                        }
+                        new_cands.append(seed_rec)
+                        used_pdbs.add(pdb)
+                        used_uniprots.update(uids)
+                        used_seqs.append((sid, seq))
+                        if len(new_cands) >= 4:
+                            break
                     if len(new_cands) >= 4:
                         break
-                if len(new_cands) >= 4:
+                if new_cands:
                     break
             if not new_cands:
                 raise RuntimeError(f"Could not find fresh backup for {sid}")
@@ -580,19 +615,20 @@ def main():
     selected_seeds = []
     all_backups = {}
     id_prefix = grid.get("id_prefix", "DF1K-B")
-    seq_counter = 0
+    seq_counter = int(grid.get("start_index", 1)) - 1
 
     for cell in grid["cells"]:
         count = int(cell.get("count", 1))
         group_label = cell.get("seed_id") or cell.get("group_id") or f"G{seq_counter + 1:02d}"
         # Need count primaries + extra reserve pool so every slot gets >=2 candidates (primary + backups)
-        target_pool = max(count * args.backups_per_cell, count + max(2, count))
+        target_pool = count + max(3, min(count, (count * 2 + 2) // 3)) if args.backups_per_cell <= 2 else count * args.backups_per_cell
         print(
             f"[{group_label}] searching RCSB (count={count}, pool={target_pool}, "
             f"{cell['fold_class']}, {cell['length_bucket']} {cell['min_len']}-{cell['max_len']}, knob={cell['knob']})...",
             flush=True,
         )
         group_hits = []
+        n_workers = min(8, os.cpu_count() or 4)
         for page in range(args.max_pages):
             entity_ids = search_rcsb_cell(cell, gfilters, rows=args.search_rows, start=page * args.search_rows)
             if not entity_ids:
@@ -603,44 +639,56 @@ def main():
                 entity_ids = head + entity_ids[80:]
             entities = fetch_entities_graphql(entity_ids)
 
+            # Fast pre-filter (metadata + PDB/UniProt dedup) before parallel Smith-Waterman screening
+            pre_cands = []
+            page_pdbs = set()
+            page_uids = set()
             for pe in entities:
                 cand = matches_cell_rules(pe, cell, gfilters)
                 if not cand:
                     continue
                 src = cand["source"]
                 pdb = src["pdb_id"]
-                if pdb in used_pdbs:
+                if pdb in used_pdbs or pdb in page_pdbs:
                     continue
                 uids = set(src["uniprot_ids"])
-                if uids & used_uniprots:
+                if (uids & used_uniprots) or (uids & page_uids):
                     continue
+                page_pdbs.add(pdb)
+                page_uids.update(uids)
+                pre_cands.append(cand)
 
-                seq = cand["sequence"]
-                dup = False
-                for prev_sid, prev_seq in used_seqs:
-                    if seq == prev_seq or seq in prev_seq or prev_seq in seq:
-                        dup = True
+            if not pre_cands:
+                continue
+
+            # Parallel SW screen against already-accepted used_seqs + 74 protected cohorts
+            need_more = target_pool - len(group_hits)
+            # Screen in batches slightly larger than needed to avoid wasted work
+            batch_sz = max(need_more * 2, 16)
+            for bstart in range(0, len(pre_cands), batch_sz):
+                chunk = pre_cands[bstart:bstart + batch_sz]
+                if n_workers > 1 and len(chunk) > 2:
+                    with ProcessPoolExecutor(max_workers=min(n_workers, len(chunk))) as pool:
+                        screened = list(pool.map(_screen_candidate_worker, [(c, used_seqs, protected) for c in chunk]))
+                else:
+                    screened = [_screen_candidate_worker((c, used_seqs, protected)) for c in chunk]
+
+                # Sequential intra-chunk dedup among passing candidates
+                for res in screened:
+                    if res is None:
+                        continue
+                    cand, scr_casp, scr_ctrl, scr_prev = res
+                    seq = cand["sequence"]
+                    if any(seq == ps or seq in ps or ps in seq or smith_waterman_screen(seq, ps)["flag"]
+                           for _, ps in [(x[0]["source"]["pdb_id"], x[0]["sequence"]) for x in group_hits]):
+                        continue
+                    src = cand["source"]
+                    group_hits.append(res)
+                    used_pdbs.add(src["pdb_id"])
+                    used_uniprots.update(src["uniprot_ids"])
+                    used_seqs.append((group_label, seq))
+                    if len(group_hits) >= target_pool:
                         break
-                    if smith_waterman_screen(seq, prev_seq)["flag"]:
-                        dup = True
-                        break
-                if dup:
-                    continue
-
-                scr_casp = screen_sequence_against_cohort(seq, protected["casp53"])
-                if not scr_casp["passed"]:
-                    continue
-                scr_ctrl = screen_sequence_against_cohort(seq, protected["controls16"])
-                if not scr_ctrl["passed"]:
-                    continue
-                scr_prev = screen_sequence_against_cohort(seq, protected["preview5"])
-                if not scr_prev["passed"]:
-                    continue
-
-                group_hits.append((cand, scr_casp, scr_ctrl, scr_prev))
-                used_pdbs.add(pdb)
-                used_uniprots.update(uids)
-                used_seqs.append((group_label, seq))
                 if len(group_hits) >= target_pool:
                     break
             if len(group_hits) >= target_pool:

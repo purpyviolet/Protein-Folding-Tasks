@@ -6,24 +6,28 @@
 
 ---
 
-## 一、仓库结构与隔离要求
+## 一、已发布批次总览（各批次独立存放、全局连续编号且严格去重）
+
+| 批次 | 目录 | 题号范围 | 题量 | 折叠大类配比 | 长度分桶与范围 |
+| :--- | :--- | :---: | :---: | :--- | :--- |
+| **第一批** | `batches/batch50_v1/` | `DF1K-B001` – `DF1K-B050` | **50 题** | `α/β` 12 · `multi-domain` 12 · `all-β` 11 · `α+β` 9 · `all-α` 6 | `S` 11 · `M` 15 · `L` 15 · `XL` 9（`116–713 aa`） |
+| **第二批** | `batches/batch200_v1/` | `DF1K-B051` – `DF1K-B250` | **200 题** | `α/β` 50 · `multi-domain` 46 · `all-β` 44 · `α+β` 36 · `all-α` 24 | `S` 44 · `M` 56 · `L` 64 · `XL` 36（`112–760 aa`） |
+
+*(累计 **250 题**：批次之间 0 重复 / 0 PDB 重叠，且全部与原 CASP16 53 题 + 历史控制 + 预览序列 0 泄漏，全部通过 `100.0 / 1.0 / 1.0` 官方参考自评。)*
+
+---
+
+## 二、仓库结构与隔离要求
 
 ```text
 Protein-Folding-Tasks/
 ├── batches/
-│   └── batch50_v1/
-│       ├── agent_inputs/          # 【模型/Rollout 端唯一可见目录】严格匿名，0 来源与 0 坐标泄露
-│       │   ├── set.json           # 与原 Dream-Folding-Bench datasets/casp16/set.json 同构（pdb=null）
-│       │   ├── tasks.json         # 50 题完整匿名闭卷题面（逐字节一致）
-│       │   ├── tasks.jsonl
-│       │   ├── prompt.txt         # 原版闭卷提示模板
-│       │   └── manifest.json      # 50 题序列与题面 SHA-256 清单
-│       └── examiner_only/         # 【考官端专用！跑题前务必移至 Agent 不可访问的独立目录】
-│           ├── grade_batch50.py   # 一键 50/50 参考自检与批量官方判分脚本
-│           ├── validate_pilot_pdb.py
-│           ├── references_manifest.json
-│           ├── references/        # 50 份标准实验参考 PDB（仅私有同步时包含；公开仓库不含）
-│           └── upstream_scorer/   # 固定上游 commit 9155eb6b 官方评分源码 + TMscore.cpp
+│   ├── batch50_v1/                # 第一批：50 题（DF1K-B001–DF1K-B050）
+│   │   ├── agent_inputs/          # 【模型/Rollout 端唯一可见目录】严格匿名，0 来源与 0 坐标泄露
+│   │   └── examiner_only/         # 【考官端专用！跑题前务必移出 Agent 目录】含 grade_batch50.py 与 50 份参考 PDB
+│   └── batch200_v1/               # 第二批：200 题（DF1K-B051–DF1K-B250，独立存放）
+│       ├── agent_inputs/          # 【模型/Rollout 端唯一可见目录】set.json, tasks.json/.jsonl, prompt.txt, manifest.json
+│       └── examiner_only/         # 【考官端专用！】含 grade_batch200.py、固定上游评分源码与 200 份参考 PDB
 ├── rollout/                       # 合作者按 Benchmark 形式正常 Rollout 的开箱即用实现
 │   ├── README.zh-CN.md            # 详细接入指南（含 vLLM / OpenAI API / 自定义 CLI 接法）
 │   ├── check_env.py               # 一键容器环境与 OpenMM CPU Threads=1 夹具验收（0 GPU）
@@ -33,11 +37,11 @@ Protein-Folding-Tasks/
 └── pipeline/                      # 三阶段解耦造题与失败关闭校验脚本（便于后续扩产至 1,000 题）
 ```
 
-> **安全边界提醒**：启动任何模型前，请先将 `batches/batch50_v1/examiner_only/` 移出答题工作区（例如 `chmod 700 /examiner_only_batch50`），确保模型、CLI 工具与容器仅能读取 `agent_inputs/`。
+> **安全边界提醒**：启动任何模型前，请先将对应批次的 `examiner_only/` 移出答题工作区（例如 `chmod 700 /examiner_only_batch200`），确保模型、CLI 工具与容器仅能读取 `agent_inputs/`。
 
 ---
 
-## 二、快速开始（合作者端）
+## 三、快速开始（合作者端）
 
 ### 1. 验收离线 Docker 容器环境（0 GPU / 0 API）
 
@@ -47,34 +51,29 @@ Protein-Folding-Tasks/
 python3 rollout/check_env.py --core 16
 ```
 
-### 2. 运行闭卷 Rollout（支持 vLLM / OpenAI / Gemini / DeepSeek 等任意兼容接口）
+### 2. 运行闭卷 Rollout（以第二批 `batch200_v1` 为例；跑第一批只需改为 `batch50_v1`）
 
 ```bash
 # 示例：4 路分片并发，每路绑定一个独占逻辑核
-python3 rollout/rollout_openai.py   --tasks batches/batch50_v1/agent_inputs/tasks.json   --out-dir /path/to/rollout_out   --base-url http://127.0.0.1:8000/v1   --api-key EMPTY   --model <model_name>   --core 16   --shard 0/4   --max-tokens 16384
+python3 rollout/rollout_openai.py   --tasks batches/batch200_v1/agent_inputs/tasks.json   --out-dir /path/to/rollout_out_batch200   --base-url http://127.0.0.1:8000/v1   --api-key EMPTY   --model <model_name>   --core 16   --shard 0/4   --max-tokens 16384
 ```
 
 - 如需做 `native` vs `Skill` 配对实验，加 `--skill-file <path/to/SKILL.md>` 即可；
-- 每题完整轨迹落盘至 `/path/to/rollout_out/runs/<task_id>/`（含 `messages.jsonl`、`action_XXX.py`、`result_XXX.json`、`candidate_XXX.pdb`、`artifacts/model.pdb`），并自动整理提交至 `/path/to/rollout_out/submissions/<task_id>/model.pdb`，网络/工具未知缺口自动记入 `pending.txt`（保留 `pending` 不补零）。
+- 每题完整轨迹落盘至 `/path/to/rollout_out_batch200/runs/<task_id>/`（含 `messages.jsonl`、`action_XXX.py`、`result_XXX.json`、`candidate_XXX.pdb`、`artifacts/model.pdb`），并自动整理提交至 `/path/to/rollout_out_batch200/submissions/<task_id>/model.pdb`，网络/工具未知缺口自动记入 `pending.txt`（保留 `pending` 不补零）。
 - 接入自有 CLI / Harness 请参考 [rollout/README.zh-CN.md](rollout/README.zh-CN.md)。
 
 ### 3. 考官端独立官方判分
 
 ```bash
-# 1) 编译固定上游 commit 9155eb6b 的官方 TMscore 二进制（需 g++）
+# 1) 校验该批次文件完整性（Linux LF 哈希）
+(cd batches/batch200_v1 && sha256sum -c SHA256SUMS.txt)
+
+# 2) 编译固定上游 commit 9155eb6b 的官方 TMscore 二进制（需 g++）
 bash /path/to/examiner_only/upstream_scorer/dfbench/scoring/build.sh
 
-# 2) 验证 50 份参考全部通过 100.0 / 1.0 / 1.0 自评
-python3 /path/to/examiner_only/grade_batch50.py --self-check
+# 3) 验证 200 份参考全部通过 100.0 / 1.0 / 1.0 自评
+python3 /path/to/examiner_only/grade_batch200.py --self-check
 
-# 3) 对 Rollout 提交批量评分（输出 grading_summary.json 与 grading_table.csv）
-python3 /path/to/examiner_only/grade_batch50.py   --submissions-dir /path/to/rollout_out/submissions   --pending-list /path/to/rollout_out/pending.txt   --out-dir /path/to/grading_out
+# 4) 对 Rollout 提交批量评分（输出 grading_summary.json 与 grading_table.csv）
+python3 /path/to/examiner_only/grade_batch200.py   --submissions-dir /path/to/rollout_out_batch200/submissions   --pending-list /path/to/rollout_out_batch200/pending.txt   --out-dir /path/to/grading_out_batch200
 ```
-
----
-
-## 三、`batch50_v1` 题库分布与质控标准
-
-- **折叠大类**：`alpha/beta` 12 题（24%）、`multi-domain` 12 题（24%）、`all-beta` 11 题（22%）、`alpha+beta` 9 题（18%）、`all-alpha` 6 题（12%）。
-- **序列长度**：`116–713 aa`（`S` 110–179: 11 题 / `M` 180–299: 15 题 / `L` 300–499: 15 题 / `XL` 500–850: 9 题）。
-- **质控与防泄漏**：来自公开 RCSB PDB 30% 非冗余聚类高分辨率 X-ray 良性单体晶体结构（0 突变、0 非标残基、0 缺失原子），已相对原 CASP16 53 题 + 历史控制 16 题 + 生物预览 5 题 + 试产 10 题完成防泄漏筛查（0 命中），50/50 远端自评均达 `GDT_TS=100.0 / TM=1.0 / lDDT=1.0 / lDDT_CA=1.0`。

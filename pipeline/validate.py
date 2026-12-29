@@ -17,8 +17,10 @@ Error codes (fail-closed):
   E_REF       Missing/failed remote sealed reference validation or self-score (or leaked local coords)
 """
 import argparse
+from concurrent.futures import ProcessPoolExecutor
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -95,6 +97,14 @@ BANNED_BIO_PATTERNS = [
     r"\bstreptococcus pyogenes\b", r"\bstreptococcus pneumoniae\b", r"\bneisseria\b",
     r"o157:h7", r"\bhaemophilus influenzae\b", r"\bvibrio parahaemolyticus\b",
     r"\bproteus mirabilis\b", r"\bfusobacterium nucleatum\b", r"\beimeria tenella\b",
+    r"\benterococcus faecalis\b", r"\benterococcus faecium\b", r"\bvibrio vulnificus\b",
+    r"\bbordetella\b", r"\bcorynebacterium diphtheriae\b", r"\bcandida albicans\b",
+    r"\baspergillus fumigatus\b", r"\bcryptococcus neoformans\b", r"\btoxoplasma gondii\b",
+    r"\bschistosoma\b", r"\bmycoplasma pneumoniae\b", r"\bchlamydia\b", r"\btreponema\b",
+    r"\bborrelia\b", r"\bleptospira\b", r"\bbartonella\b", r"\bserratia marcescens\b",
+    r"\benterobacter cloacae\b", r"\bporphyromonas gingivalis\b", r"\bstreptococcus mutans\b",
+    r"\bstreptococcus agalactiae\b", r"\bstaphylococcus epidermidis\b", r"\bbacillus cereus\b",
+    r"\bsynthetic construct\b",
     r"\bcapsid\b", r"\bspike\b", r"\bglycoprotein gp", r"\bhemagglutinin\b", r"\bneuraminidase\b",
 ]
 BANNED_BIO_REGEXES = [re.compile(pat, re.IGNORECASE) for pat in BANNED_BIO_PATTERNS]
@@ -391,6 +401,27 @@ def validate_package(pkg_dir: Path, seed: dict, protected: dict, remote_receipt:
     return {"ok": len(errors) == 0, "seed_id": seed.get("seed_id"), "errors": errors}
 
 
+def _check_reuse_chunk(args):
+    seqs, start_idx, end_idx = args
+    errs = []
+    for idx in range(start_idx, end_idx):
+        sid, seq = seqs[idx]
+        for j in range(idx):
+            prev_sid, prev_seq = seqs[j]
+            if seq == prev_seq or seq in prev_seq or prev_seq in seq:
+                errs.append({"code": "E_REUSE", "message": f"Exact/substring overlap between {sid} and {prev_sid}"})
+            else:
+                sw = smith_waterman_screen(seq, prev_seq)
+                if sw["flag"]:
+                    errs.append({"code": "E_REUSE", "message": f"Pairwise similarity flag between {sid} and {prev_sid}: {sw}"})
+    return errs
+
+
+def _validate_pkg_worker(args):
+    pkg_dir, seed, protected, remote_receipt = args
+    return validate_package(pkg_dir, seed, protected, remote_receipt=remote_receipt)
+
+
 def validate_batch(batch_dir: Path, *, require_remote_refs: bool = False) -> dict:
     seeds_path = batch_dir / "seeds.jsonl"
     if not seeds_path.is_file():
@@ -426,22 +457,37 @@ def validate_batch(batch_dir: Path, *, require_remote_refs: bool = False) -> dic
             if u in seen_uniprot:
                 batch_errors.append({"code": "E_REUSE", "message": f"Duplicate UniProt {u} in {sid} and {seen_uniprot[u]}"})
             seen_uniprot[u] = sid
-        seq = s["sequence"]
-        for prev_sid, prev_seq in seen_seqs:
-            if seq == prev_seq or seq in prev_seq or prev_seq in seq:
-                batch_errors.append({"code": "E_REUSE", "message": f"Exact/substring overlap between {sid} and {prev_sid}"})
-            else:
-                sw = smith_waterman_screen(seq, prev_seq)
-                if sw["flag"]:
-                    batch_errors.append({"code": "E_REUSE", "message": f"Pairwise similarity flag between {sid} and {prev_sid}: {sw}"})
-        seen_seqs.append((sid, seq))
+        seen_seqs.append((sid, s["sequence"]))
 
-    per_task = []
-    for s in seeds:
-        sid = s["seed_id"]
-        rr = remote_map.get(sid) if (require_remote_refs or sid in remote_map) else None
-        res = validate_package(batch_dir / "packages" / sid, s, protected, remote_receipt=rr)
-        per_task.append(res)
+    n_seeds = len(seeds)
+    workers = min(8, os.cpu_count() or 4)
+    if n_seeds > 15 and workers > 1:
+        chunk_sz = max(1, (n_seeds + workers - 1) // workers)
+        chunks = [(seen_seqs, i, min(n_seeds, i + chunk_sz)) for i in range(1, n_seeds, chunk_sz)]
+        pkg_jobs = [
+            (
+                batch_dir / "packages" / s["seed_id"],
+                s,
+                protected,
+                remote_map.get(s["seed_id"]) if (require_remote_refs or s["seed_id"] in remote_map) else None,
+            )
+            for s in seeds
+        ]
+        with ProcessPoolExecutor(max_workers=workers) as pool:
+            for ce in pool.map(_check_reuse_chunk, chunks):
+                batch_errors.extend(ce)
+            per_task = list(pool.map(_validate_pkg_worker, pkg_jobs))
+    else:
+        batch_errors.extend(_check_reuse_chunk((seen_seqs, 1, n_seeds)))
+        per_task = [
+            validate_package(
+                batch_dir / "packages" / s["seed_id"],
+                s,
+                protected,
+                remote_receipt=remote_map.get(s["seed_id"]) if (require_remote_refs or s["seed_id"] in remote_map) else None,
+            )
+            for s in seeds
+        ]
 
     # Verify collaborator-safe anonymous export bundle if present
     collab_json = batch_dir / "collaborator_anonymous_tasks.json"

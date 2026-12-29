@@ -106,6 +106,7 @@ def build_package(seed: dict, pkg_dir: Path) -> None:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--batch-dir", type=Path, required=True)
+    ap.add_argument("--skip-validate", action="store_true")
     args = ap.parse_args()
 
     seeds_path = args.batch_dir / "seeds.jsonl"
@@ -130,9 +131,9 @@ def main():
             "closed_book": True,
         })
     (args.batch_dir / "collaborator_anonymous_tasks.json").write_text(
-        json.dumps(collab_rows, indent=2, ensure_ascii=True) + "\n", encoding="utf-8"
+        json.dumps(collab_rows, indent=2, ensure_ascii=True) + "\n", encoding="utf-8", newline="\n"
     )
-    with (args.batch_dir / "collaborator_anonymous_tasks.jsonl").open("w", encoding="utf-8") as fh:
+    with (args.batch_dir / "collaborator_anonymous_tasks.jsonl").open("w", encoding="utf-8", newline="\n") as fh:
         for row in collab_rows:
             fh.write(json.dumps(row, ensure_ascii=True) + "\n")
 
@@ -169,8 +170,12 @@ def main():
         ],
     }
     (args.batch_dir / "collaborator_dfbench_set.json").write_text(
-        json.dumps(dfbench_set, indent=2, ensure_ascii=True) + "\n", encoding="utf-8"
+        json.dumps(dfbench_set, indent=2, ensure_ascii=True) + "\n", encoding="utf-8", newline="\n"
     )
+
+    if args.skip_validate:
+        print(json.dumps({"stage": "stage2_package_complete", "seed_count": len(seeds), "validation_skipped": True}, indent=2))
+        return
 
     # Run fail-closed validator immediately (Stage 2 self-check; remote refs checked in Stage 3)
     report = validate_batch(args.batch_dir, require_remote_refs=False)
