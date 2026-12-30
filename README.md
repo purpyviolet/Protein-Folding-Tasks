@@ -13,9 +13,9 @@ Closed-book biological protein folding tasks, benchmark-aligned offline rollout 
 
 *(All batches are strictly non-overlapping across batches and deduplicated against CASP16 53 targets + historical controls.)*
 
-## Standard Rollout Target (Model, Harness & Official Settings)
+## Standard Rollout Target (Model, Harness, Skills & Official Settings)
 
-- **Harness (`-a`)**: `gemini-cli` (built into the official `dream-folding-bench:1.0.0` Docker image)
+- **Harness (`-a`)**: `/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json` — official `gemini-cli` (built into `dream-folding-bench:1.0.0`) pre-wired with [purpyviolet/Protein-Folding-Skills](https://github.com/purpyviolet/Protein-Folding-Skills) (`5fe7bae`, 3 modules injected into `{PRIVATE}/home/.gemini/GEMINI.md` + `PYTHONPATH=/opt/dfb/evaluators/openmm`). *(Use `-a gemini-cli` if you also want a no-skill baseline.)*
 - **Model (`-m`)**: `gemini-4-neon` — pick the provider matching your credentials:
   - **Vertex AI (paper-verified primary path)**: `vertex/gemini-4-neon` (`gcloud auth application-default login` + `GOOGLE_CLOUD_PROJECT`)
   - **Gemini API Key**: `google/gemini-4-neon` (`GEMINI_API_KEY`)
@@ -34,12 +34,16 @@ Protein-Folding-Tasks/
 │   └── batch200_v1/               # Batch 2: 200 tasks (DF1K-B051..DF1K-B250)
 │       ├── agent_inputs/          # Strictly anonymous closed-book inputs (set.json, tasks.json/.jsonl, prompt.txt)
 │       └── examiner_only/         # Examiner-side scoring scripts (grade_batch200.py), pinned scorer & 200 references
-├── rollout/                       # Rollout configs & optional OpenAI/vLLM driver using official session image
+├── rollout/                       # Rollout configs, skill-enabled agent.json & fallback OpenAI/vLLM driver
 │   ├── README.zh-CN.md
-│   ├── gemini_neon_xhigh.toml     # Ready-to-use official ./dfb job config (gemini-cli + gemini-4-neon + XHIGH)
+│   ├── gemini-cli-skills/         # Official gemini-cli agent.json pre-wired with purpyviolet/Protein-Folding-Skills
+│   │   ├── agent.json             # Pass to `./dfb --docker run -a .../rollout/gemini-cli-skills/agent.json`
+│   │   ├── skills_official_dfb.md # Readable 3-module skill bundle embedded in agent.json
+│   │   └── README.zh-CN.md
+│   ├── gemini_neon_xhigh.toml     # Native host `./dfb run -c` job config (NOT for `--docker` with external dataset)
 │   ├── check_env.py               # Harmless official Docker + OpenMM CPU Threads=1 + child-supervision fixture check
 │   ├── docker_runner.py           # Restricted offline container lifecycle using dream-folding-bench-session:1.0.0
-│   ├── rollout_openai.py          # Optional OpenAI-compatible /v1/chat/completions rollout driver (vLLM / custom API)
+│   ├── rollout_openai.py          # Optional fallback OpenAI-compatible rollout driver (low-kernel hosts / vLLM)
 │   └── harness_child_*.py         # Pinned supervised-python-children-v1 container protocol
 └── pipeline/                      # 3-stage decoupled curation & fail-closed validation pipeline (for scaling to 1,000+ tasks)
 ```
@@ -62,7 +66,7 @@ docker/check_image.sh    # optional official self-check
 
 *(Closed-book mode requires **no** PDB mirror or sequence databases. If `./dfb --docker doctor` reports Linux kernel < 6.12, either run on a Linux >= 6.12 host or use Option 2B below, which runs on any Linux Docker host.)*
 
-### 2A. Recommended: Run `gemini-cli` + `gemini-4-neon` (`XHIGH`) with official `./dfb --docker`
+### 2A. Recommended: Run `gemini-cli-skills` (`Protein-Folding-Skills`) + `gemini-4-neon` (`XHIGH`) with official `./dfb --docker`
 
 Each batch's `agent_inputs/set.json` matches the official `dfbench/datasets.py` schema. Assemble a standard dataset directory (the official harness keeps `references/` strictly on the examiner side and never exposes them to agent sessions):
 
@@ -72,15 +76,20 @@ mkdir -p /path/to/dfb_datasets/batch200_v1
 cp /path/to/Protein-Folding-Tasks/batches/batch200_v1/agent_inputs/set.json /path/to/dfb_datasets/batch200_v1/set.json
 cp -r /path/to/Protein-Folding-Tasks/batches/batch200_v1/examiner_only/references /path/to/dfb_datasets/batch200_v1/references
 
+# 0) Verify the skill-enabled agent description & container check (0 API cost)
+SKILL_AGENT=/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json
+./dfb --docker agents "$SKILL_AGENT"
+./dfb --docker doctor -a "$SKILL_AGENT"
+
 # 1) 1-target zero-cost smoke test (verifies Docker + dataset + official scoring)
 ./dfb --docker run -a baseline-extended -m none -d /path/to/dfb_datasets/batch200_v1 --setting closed-book --targets DF1K-B051 --minutes 1
 
-# 2) 1-target model smoke test (verifies credentials + gemini-cli + XHIGH before launching full batch)
+# 2) 1-target model + skill smoke test (verifies credentials + GEMINI.md skill loading + OpenMM + XHIGH)
 #    Use `vertex/gemini-4-neon` (Vertex AI ADC, paper-verified) OR `google/gemini-4-neon` (GEMINI_API_KEY)
-./dfb --docker run   -a gemini-cli   -m vertex/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --targets DF1K-B051   --minutes 10
+./dfb --docker run   -a "$SKILL_AGENT"   -m vertex/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --targets DF1K-B051   --minutes 15
 
-# 3) Full closed-book rollout (all remaining settings follow official Dream-Folding-Bench defaults)
-./dfb --docker run   -a gemini-cli   -m vertex/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --minutes 180   -n 24 --start-gap 30
+# 3) Full closed-book rollout with Protein-Folding-Skills (all remaining settings follow official Dream-Folding-Bench defaults)
+./dfb --docker run   -a "$SKILL_AGENT"   -m vertex/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --minutes 180   -n 24 --start-gap 30
 ```
 
 > **Important notes for `./dfb --docker`**:

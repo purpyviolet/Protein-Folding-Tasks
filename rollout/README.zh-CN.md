@@ -23,10 +23,10 @@ docker/check_image.sh    # 可选：官方镜像完整性自检
 
 ---
 
-## 二、推荐方式：直接使用官方 `./dfb --docker` 跑 `gemini-cli` + `gemini-4-neon` (`XHIGH`)
+## 二、推荐方式：直接使用官方 `./dfb --docker` 跑 `gemini-cli-skills`（已接 `Protein-Folding-Skills`）+ `gemini-4-neon` (`XHIGH`)
 
 指定配置（除 Provider 按合作者实际可用资源选择外，其余全部对齐官方 `Dream-Folding-Bench` 默认配置）：
-- **Harness（`-a`）**：`gemini-cli`（官方镜像内置）
+- **Harness + Skill（`-a`）**：`/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json`（预集成 [purpyviolet/Protein-Folding-Skills](https://github.com/purpyviolet/Protein-Folding-Skills) 三模块至 `{PRIVATE}/home/.gemini/GEMINI.md`，并配置 `PYTHONPATH=/opt/dfb/evaluators/openmm`，详情见 [gemini-cli-skills/README.zh-CN.md](gemini-cli-skills/README.zh-CN.md)）
 - **模型（`-m`）**：按手头资源选择：
   - **Vertex AI（官方论文验证路径，优先）**：`vertex/gemini-4-neon`（`gcloud auth application-default login` + `GOOGLE_CLOUD_PROJECT`）
   - **Gemini API Key**：`google/gemini-4-neon`（`export GEMINI_API_KEY=...`）
@@ -41,23 +41,28 @@ mkdir -p /path/to/dfb_datasets/batch200_v1
 cp /path/to/Protein-Folding-Tasks/batches/batch200_v1/agent_inputs/set.json /path/to/dfb_datasets/batch200_v1/set.json
 cp -r /path/to/Protein-Folding-Tasks/batches/batch200_v1/examiner_only/references /path/to/dfb_datasets/batch200_v1/references
 
+# 0) 免费校验 agent.json 与容器启动（预期 problems: none）
+SKILL_AGENT=/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json
+./dfb --docker agents "$SKILL_AGENT"
+./dfb --docker doctor -a "$SKILL_AGENT"
+
 # 1) 1 题零费用烟测（验证 Docker + 数据集 + 自动评分）
 ./dfb --docker run -a baseline-extended -m none -d /path/to/dfb_datasets/batch200_v1 --setting closed-book --targets DF1K-B051 --minutes 1
 
-# 2) 1 题真实模型烟测（先确认凭据与 gemini-cli 正常出轨迹；API Key 用户把 vertex/ 改为 google/）
+# 2) 1 题真实模型 + Skill 烟测（确认凭据 + GEMINI.md Skill 加载 + OpenMM；API Key 用户把 vertex/ 改为 google/）
 ./dfb --docker run \
-  -a gemini-cli \
+  -a "$SKILL_AGENT" \
   -m vertex/gemini-4-neon \
   --effort XHIGH \
   -d /path/to/dfb_datasets/batch200_v1 \
   --setting closed-book \
   --evaluator geometry,physics \
   --targets DF1K-B051 \
-  --minutes 10
+  --minutes 15
 
 # 3) 正式全量闭卷 Rollout（-n 按机器核数与配额调整，中断后重跑同一命令自动断点续跑）
 ./dfb --docker run \
-  -a gemini-cli \
+  -a "$SKILL_AGENT" \
   -m vertex/gemini-4-neon \
   --effort XHIGH \
   -d /path/to/dfb_datasets/batch200_v1 \

@@ -19,7 +19,7 @@ minutes = 180
 attempts = 1
 
 [[runs]]
-agent = "gemini-cli"
+agent = "/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json"
 model = "vertex/gemini-4-neon"
 effort = "XHIGH"
 n_concurrent = 24
