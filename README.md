@@ -13,12 +13,15 @@ Closed-book biological protein folding tasks, benchmark-aligned offline rollout 
 
 *(All batches are strictly non-overlapping across batches and deduplicated against CASP16 53 targets + historical controls.)*
 
-## Standard Rollout Target (Model & Harness)
+## Standard Rollout Target (Model, Harness & Official Settings)
 
-- **Harness**: `gemini-cli` (built into the official `dream-folding-bench:1.0.0` Docker image)
-- **Model**: `google/gemini-4-neon` (Gemini API via `GEMINI_API_KEY`) or `vertex/gemini-4-neon` (Vertex AI via ADC + `GOOGLE_CLOUD_PROJECT`)
-- **Reasoning Effort**: `--effort XHIGH`
-- **Protocol**: `--setting closed-book --evaluator geometry,physics --minutes 180` (1 CPU core per target, no internet, no pretrained folding models)
+- **Harness (`-a`)**: `gemini-cli` (built into the official `dream-folding-bench:1.0.0` Docker image)
+- **Model (`-m`)**: `gemini-4-neon` — pick the provider matching your credentials:
+  - **Vertex AI (paper-verified primary path)**: `vertex/gemini-4-neon` (`gcloud auth application-default login` + `GOOGLE_CLOUD_PROJECT`)
+  - **Gemini API Key**: `google/gemini-4-neon` (`GEMINI_API_KEY`)
+  - **Custom proxy / gateway**: configure `DFB_PROVIDERS` per upstream `docs/models.md`
+- **Reasoning Effort (`--effort`)**: `XHIGH`
+- **Official Benchmark Settings**: `--setting closed-book --evaluator geometry,physics --minutes 180 --isolation sandbox -n 24 --start-gap 30` (1 physical CPU core per session; adjust `-n` to available cores/quota; keep full traces without `--prune-mb`; interrupted runs resume cleanly on re-run)
 
 ## Repository Layout
 
@@ -53,9 +56,11 @@ cd dream-folding-bench
 git switch --detach 9155eb6b33553d38b9bc377331c68e477ec54b61
 docker/build.sh          # builds dream-folding-bench:1.0.0 and dream-folding-bench-session:1.0.0
 docker/check_image.sh    # optional official self-check
+./dfb --docker doctor    # check host readiness (official sandbox requires Linux kernel >= 6.12 / Landlock v6)
+./dfb --docker providers # verify your Vertex AI / Gemini API / custom provider credentials
 ```
 
-*(Closed-book mode requires **no** PDB mirror or sequence databases.)*
+*(Closed-book mode requires **no** PDB mirror or sequence databases. If `./dfb --docker doctor` reports Linux kernel < 6.12, either run on a Linux >= 6.12 host or use Option 2B below, which runs on any Linux Docker host.)*
 
 ### 2A. Recommended: Run `gemini-cli` + `gemini-4-neon` (`XHIGH`) with official `./dfb --docker`
 
@@ -67,18 +72,20 @@ mkdir -p /path/to/dfb_datasets/batch200_v1
 cp /path/to/Protein-Folding-Tasks/batches/batch200_v1/agent_inputs/set.json /path/to/dfb_datasets/batch200_v1/set.json
 cp -r /path/to/Protein-Folding-Tasks/batches/batch200_v1/examiner_only/references /path/to/dfb_datasets/batch200_v1/references
 
-# 1-target smoke test (0 API cost)
+# 1) 1-target zero-cost smoke test (verifies Docker + dataset + official scoring)
 ./dfb --docker run -a baseline-extended -m none -d /path/to/dfb_datasets/batch200_v1 --setting closed-book --targets DF1K-B051 --minutes 1
 
-# Official closed-book rollout with Gemini 4 Neon (effort XHIGH)
-# Option 1: Gemini API key
-export GEMINI_API_KEY=...
-./dfb --docker run   -a gemini-cli   -m google/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --minutes 180
+# 2) 1-target model smoke test (verifies credentials + gemini-cli + XHIGH before launching full batch)
+#    Use `vertex/gemini-4-neon` (Vertex AI ADC, paper-verified) OR `google/gemini-4-neon` (GEMINI_API_KEY)
+./dfb --docker run   -a gemini-cli   -m vertex/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --targets DF1K-B051   --minutes 10
 
-# Option 2: Vertex AI (gcloud auth application-default login + GOOGLE_CLOUD_PROJECT)
-# Replace `-m google/gemini-4-neon` with `-m vertex/gemini-4-neon`
-# You can also adapt `rollout/gemini_neon_xhigh.toml` and pass `-c /path/to/gemini_neon_xhigh.toml`.
+# 3) Full closed-book rollout (all remaining settings follow official Dream-Folding-Bench defaults)
+./dfb --docker run   -a gemini-cli   -m vertex/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --minutes 180   -n 24 --start-gap 30
 ```
+
+> **Important notes for `./dfb --docker`**:
+> - Pass `-d /path/to/dfb_datasets/<batch>` directly on the CLI (do **not** use `-c rollout/gemini_neon_xhigh.toml` with `--docker`, because `dfbench/docker.py` only auto-mounts paths passed on the CLI and does not mount `dataset` paths inside a `.toml` file; `rollout/gemini_neon_xhigh.toml` is for native host `./dfb run -c` only).
+> - All full trajectories, `/work` artifacts, `model.pdb`, and automatic official scores (`units.jsonl`) are written to `runs/<run_name>/` inside your `dream-folding-bench` checkout. Re-running the same command resumes unfinished targets automatically.
 
 ### 2B. Alternative: Run via `rollout/` for custom OpenAI-compatible / vLLM endpoints
 
