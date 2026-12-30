@@ -20,7 +20,13 @@ docker/check_image.sh    # 可选：官方镜像完整性自检
 
 ---
 
-## 二、推荐方式：直接使用官方 `./dfb --docker` 跑闭卷评测
+## 二、推荐方式：直接使用官方 `./dfb --docker` 跑 `gemini-cli` + `gemini-4-neon` (`XHIGH`)
+
+指定默认配置：
+- **Harness**：`gemini-cli`（官方镜像内置）
+- **模型**：`google/gemini-4-neon`（`GEMINI_API_KEY`）或 `vertex/gemini-4-neon`（Vertex AI ADC + `GOOGLE_CLOUD_PROJECT`）
+- **推理强度**：`--effort XHIGH`
+- **评测协议**：`--setting closed-book --evaluator geometry,physics --minutes 180`（每题 1 核）
 
 本仓库每个批次的 `agent_inputs/set.json` 与官方 `dfbench/datasets.py` 完全同构，按官方 `datasets/README.md` 规范放入一个目录即可直接运行（官方框架自动将 `references/` 隔离在考官侧，答题会话不可见）：
 
@@ -33,8 +39,20 @@ cp -r /path/to/Protein-Folding-Tasks/batches/batch200_v1/examiner_only/reference
 # 1 题烟测（0 API 费用）
 ./dfb --docker run -a baseline-extended -m none -d /path/to/dfb_datasets/batch200_v1 --setting closed-book --targets DF1K-B051 --minutes 1
 
-# 正式闭卷 Rollout（支持 --isolation sandbox 或 --isolation container）
-./dfb --docker run -a <agent> -m <provider/model> -d /path/to/dfb_datasets/batch200_v1 --setting closed-book
+# 正式闭卷 Rollout：Gemini 4 Neon + gemini-cli + effort XHIGH
+export GEMINI_API_KEY=...
+./dfb --docker run \
+  -a gemini-cli \
+  -m google/gemini-4-neon \
+  --effort XHIGH \
+  -d /path/to/dfb_datasets/batch200_v1 \
+  --setting closed-book \
+  --evaluator geometry,physics \
+  --minutes 180
+
+# 如使用 Vertex AI（gcloud auth application-default login + GOOGLE_CLOUD_PROJECT）：
+# 将 `-m google/gemini-4-neon` 改为 `-m vertex/gemini-4-neon`
+# 或直接复制修改 rollout/gemini_neon_xhigh.toml 后运行 `./dfb --docker run -c /path/to/gemini_neon_xhigh.toml`
 ```
 
 ---

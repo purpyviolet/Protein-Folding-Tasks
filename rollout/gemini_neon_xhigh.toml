@@ -1,0 +1,26 @@
+# Official Dream-Folding-Bench job config for Gemini 4 Neon (effort XHIGH) closed-book rollout.
+# Usage (from the google-research/dream-folding-bench checkout @ 9155eb6b):
+#   1) Assemble dataset directory with set.json + references/:
+#        mkdir -p /path/to/dfb_datasets/batch200_v1
+#        cp /path/to/Protein-Folding-Tasks/batches/batch200_v1/agent_inputs/set.json /path/to/dfb_datasets/batch200_v1/
+#        cp -r /path/to/Protein-Folding-Tasks/batches/batch200_v1/examiner_only/references /path/to/dfb_datasets/batch200_v1/
+#   2) Update `dataset` below (and switch `google/gemini-4-neon` -> `vertex/gemini-4-neon` if using Vertex AI ADC).
+#   3) Launch:
+#        export GEMINI_API_KEY=...
+#        ./dfb --docker run -c /path/to/gemini_neon_xhigh.toml
+
+about = "Closed-book trajectory collection with Gemini 4 Neon (XHIGH) on gemini-cli."
+
+[defaults]
+dataset = "/path/to/dfb_datasets/batch200_v1"
+setting = "closed-book"
+evaluator = "geometry,physics"
+minutes = 180
+attempts = 1
+
+[[runs]]
+agent = "gemini-cli"
+model = "google/gemini-4-neon"
+effort = "XHIGH"
+n_concurrent = 24
+start_gap = 30

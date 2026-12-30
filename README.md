@@ -13,6 +13,13 @@ Closed-book biological protein folding tasks, benchmark-aligned offline rollout 
 
 *(All batches are strictly non-overlapping across batches and deduplicated against CASP16 53 targets + historical controls.)*
 
+## Standard Rollout Target (Model & Harness)
+
+- **Harness**: `gemini-cli` (built into the official `dream-folding-bench:1.0.0` Docker image)
+- **Model**: `google/gemini-4-neon` (Gemini API via `GEMINI_API_KEY`) or `vertex/gemini-4-neon` (Vertex AI via ADC + `GOOGLE_CLOUD_PROJECT`)
+- **Reasoning Effort**: `--effort XHIGH`
+- **Protocol**: `--setting closed-book --evaluator geometry,physics --minutes 180` (1 CPU core per target, no internet, no pretrained folding models)
+
 ## Repository Layout
 
 ```text
@@ -24,11 +31,12 @@ Protein-Folding-Tasks/
 │   └── batch200_v1/               # Batch 2: 200 tasks (DF1K-B051..DF1K-B250)
 │       ├── agent_inputs/          # Strictly anonymous closed-book inputs (set.json, tasks.json/.jsonl, prompt.txt)
 │       └── examiner_only/         # Examiner-side scoring scripts (grade_batch200.py), pinned scorer & 200 references
-├── rollout/                       # Optional zero-dependency OpenAI/vLLM rollout driver using official session image
+├── rollout/                       # Rollout configs & optional OpenAI/vLLM driver using official session image
 │   ├── README.zh-CN.md
+│   ├── gemini_neon_xhigh.toml     # Ready-to-use official ./dfb job config (gemini-cli + gemini-4-neon + XHIGH)
 │   ├── check_env.py               # Harmless official Docker + OpenMM CPU Threads=1 + child-supervision fixture check
 │   ├── docker_runner.py           # Restricted offline container lifecycle using dream-folding-bench-session:1.0.0
-│   ├── rollout_openai.py          # OpenAI-compatible /v1/chat/completions rollout driver (vLLM / API / sharded)
+│   ├── rollout_openai.py          # Optional OpenAI-compatible /v1/chat/completions rollout driver (vLLM / custom API)
 │   └── harness_child_*.py         # Pinned supervised-python-children-v1 container protocol
 └── pipeline/                      # 3-stage decoupled curation & fail-closed validation pipeline (for scaling to 1,000+ tasks)
 ```
@@ -49,7 +57,7 @@ docker/check_image.sh    # optional official self-check
 
 *(Closed-book mode requires **no** PDB mirror or sequence databases.)*
 
-### 2A. Recommended: Run directly with the official `./dfb --docker` closed-book CLI
+### 2A. Recommended: Run `gemini-cli` + `gemini-4-neon` (`XHIGH`) with official `./dfb --docker`
 
 Each batch's `agent_inputs/set.json` matches the official `dfbench/datasets.py` schema. Assemble a standard dataset directory (the official harness keeps `references/` strictly on the examiner side and never exposes them to agent sessions):
 
@@ -62,8 +70,14 @@ cp -r /path/to/Protein-Folding-Tasks/batches/batch200_v1/examiner_only/reference
 # 1-target smoke test (0 API cost)
 ./dfb --docker run -a baseline-extended -m none -d /path/to/dfb_datasets/batch200_v1 --setting closed-book --targets DF1K-B051 --minutes 1
 
-# Full closed-book rollout (add --isolation container for per-session Docker isolation)
-./dfb --docker run -a <agent> -m <provider/model> -d /path/to/dfb_datasets/batch200_v1 --setting closed-book
+# Official closed-book rollout with Gemini 4 Neon (effort XHIGH)
+# Option 1: Gemini API key
+export GEMINI_API_KEY=...
+./dfb --docker run   -a gemini-cli   -m google/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --minutes 180
+
+# Option 2: Vertex AI (gcloud auth application-default login + GOOGLE_CLOUD_PROJECT)
+# Replace `-m google/gemini-4-neon` with `-m vertex/gemini-4-neon`
+# You can also adapt `rollout/gemini_neon_xhigh.toml` and pass `-c /path/to/gemini_neon_xhigh.toml`.
 ```
 
 ### 2B. Alternative: Run via `rollout/` for custom OpenAI-compatible / vLLM endpoints
