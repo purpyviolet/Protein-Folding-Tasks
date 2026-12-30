@@ -12,7 +12,7 @@
 about = "Closed-book trajectory collection with Gemini 4 Neon (XHIGH) on gemini-cli (official Dream-Folding-Bench settings)."
 
 [defaults]
-dataset = "/path/to/dfb_datasets/batch200_v1"
+dataset = "/path/to/dfb_datasets/batch50_v1"
 setting = "closed-book"
 evaluator = "geometry,physics"
 minutes = 180

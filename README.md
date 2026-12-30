@@ -21,21 +21,24 @@ Closed-book biological protein folding tasks, benchmark-aligned offline rollout 
   - **Gemini API Key**: `google/gemini-4-neon` (`GEMINI_API_KEY`)
   - **Custom proxy / gateway**: configure `DFB_PROVIDERS` per upstream `docs/models.md`
 - **Reasoning Effort (`--effort`)**: `XHIGH`
-- **Official Benchmark Settings**: `--setting closed-book --evaluator geometry,physics --minutes 180 --isolation sandbox -n 24 --start-gap 30` (1 physical CPU core per session; adjust `-n` to available cores/quota; keep full traces without `--prune-mb`; interrupted runs resume cleanly on re-run)
+- **Official Benchmark Settings (pass all explicitly on CLI so nothing depends on host defaults)**: `--setting closed-book --evaluator geometry,physics --minutes 180 --isolation sandbox --max-turns 400 --rerun paper -k 1 -n 24 --start-gap 30` (1 physical CPU core per session; adjust `-n` to available cores/quota; **do NOT set `--prune-mb`** so full traces + workspaces are kept intact; interrupted runs resume cleanly on re-run)
+- **Rollout Order**: **Start with Batch 1 (`batch50_v1`, 50 tasks `DF1K-B001`–`DF1K-B050`) first.** Verify 50/50 complete trajectories with `rollout/verify_dfb_run.py` before launching Batch 2 (`batch200_v1`).
 
 ## Repository Layout
 
 ```text
 Protein-Folding-Tasks/
 ├── batches/
-│   ├── batch50_v1/                # Batch 1: 50 tasks (DF1K-B001..DF1K-B050)
+│   ├── batch50_v1/                # Batch 1 (RUN FIRST): 50 tasks (DF1K-B001..DF1K-B050)
 │   │   ├── agent_inputs/          # Strictly anonymous closed-book inputs (ONLY directory visible to agents)
 │   │   └── examiner_only/         # Examiner-side scoring scripts, pinned upstream scorer & 50 references
-│   └── batch200_v1/               # Batch 2: 200 tasks (DF1K-B051..DF1K-B250)
+│   └── batch200_v1/               # Batch 2 (after Batch 1 verified): 200 tasks (DF1K-B051..DF1K-B250)
 │       ├── agent_inputs/          # Strictly anonymous closed-book inputs (set.json, tasks.json/.jsonl, prompt.txt)
 │       └── examiner_only/         # Examiner-side scoring scripts (grade_batch200.py), pinned scorer & 200 references
-├── rollout/                       # Rollout configs, skill-enabled agent.json & fallback OpenAI/vLLM driver
+├── rollout/                       # Rollout configs, skill-enabled agent.json, prep/audit scripts & fallback driver
 │   ├── README.zh-CN.md
+│   ├── prepare_dfb_dataset.py     # Verifies SHA256SUMS, builds dataset dir & prints exact machine-specific commands
+│   ├── verify_dfb_run.py          # Audits complete trajectory files (raw.jsonl, events.jsonl, network.log, GEMINI.md, model.pdb)
 │   ├── gemini-cli-skills/         # Official gemini-cli agent.json pre-wired with purpyviolet/Protein-Folding-Skills
 │   │   ├── agent.json             # Pass to `./dfb --docker run -a .../rollout/gemini-cli-skills/agent.json`
 │   │   ├── skills_official_dfb.md # Readable 3-module skill bundle embedded in agent.json
@@ -66,35 +69,45 @@ docker/check_image.sh    # optional official self-check
 
 *(Closed-book mode requires **no** PDB mirror or sequence databases. If `./dfb --docker doctor` reports Linux kernel < 6.12, either run on a Linux >= 6.12 host or use Option 2B below, which runs on any Linux Docker host.)*
 
-### 2A. Recommended: Run `gemini-cli-skills` (`Protein-Folding-Skills`) + `gemini-4-neon` (`XHIGH`) with official `./dfb --docker`
+### 2A. Recommended: Run Batch 1 (`batch50_v1`, 50 tasks) FIRST with `gemini-cli-skills` + `gemini-4-neon` (`XHIGH`)
 
-Each batch's `agent_inputs/set.json` matches the official `dfbench/datasets.py` schema. Assemble a standard dataset directory (the official harness keeps `references/` strictly on the examiner side and never exposes them to agent sessions):
+Run the zero-dependency helper script first — it verifies `SHA256SUMS.txt`, builds the dataset directory, and prints exact commands with **your machine's absolute paths and all explicit CLI flags** (so nothing relies on host defaults):
 
 ```bash
-# Example for Batch 2 (200 tasks); replace batch200_v1 with batch50_v1 for Batch 1
-mkdir -p /path/to/dfb_datasets/batch200_v1
-cp /path/to/Protein-Folding-Tasks/batches/batch200_v1/agent_inputs/set.json /path/to/dfb_datasets/batch200_v1/set.json
-cp -r /path/to/Protein-Folding-Tasks/batches/batch200_v1/examiner_only/references /path/to/dfb_datasets/batch200_v1/references
+# In the Protein-Folding-Tasks checkout (use --provider google if using GEMINI_API_KEY instead of Vertex AI)
+python3 rollout/prepare_dfb_dataset.py --batch batch50_v1 --out-dir ~/dfb_datasets/batch50_v1 --provider vertex
+```
 
-# 0) Verify the skill-enabled agent description & container check (0 API cost)
+Then run the printed commands from your `dream-folding-bench` checkout (if host `python3` is `< 3.11`, prefix with `DFB_PYTHON=/path/to/python3.11+`):
+
+```bash
 SKILL_AGENT=/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json
+DATASET_DIR=~/dfb_datasets/batch50_v1
+RUNS_DIR=~/dfb_datasets/batch50_v1_runs
+
+# 0) Verify skill agent.json & container readiness (0 API cost)
 ./dfb --docker agents "$SKILL_AGENT"
 ./dfb --docker doctor -a "$SKILL_AGENT"
 
-# 1) 1-target zero-cost smoke test (verifies Docker + dataset + official scoring)
-./dfb --docker run -a baseline-extended -m none -d /path/to/dfb_datasets/batch200_v1 --setting closed-book --targets DF1K-B051 --minutes 1
+# 1) 1-target zero-cost pipeline smoke test
+./dfb --docker run -a baseline-extended -m none -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_baseline_smoke --setting closed-book --targets DF1K-B001 --minutes 1
 
-# 2) 1-target model + skill smoke test (verifies credentials + GEMINI.md skill loading + OpenMM + XHIGH)
-#    Use `vertex/gemini-4-neon` (Vertex AI ADC, paper-verified) OR `google/gemini-4-neon` (GEMINI_API_KEY)
-./dfb --docker run   -a "$SKILL_AGENT"   -m vertex/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --targets DF1K-B051   --minutes 15
+# 2) 1-target real model + Skill smoke test (verifies credentials + GEMINI.md Skill + OpenMM + XHIGH)
+./dfb --docker run   -a "$SKILL_AGENT" -m vertex/gemini-4-neon --effort XHIGH   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_smoke_DF1K-B001   --setting closed-book --evaluator geometry,physics --isolation sandbox   --max-turns 400 --rerun paper -k 1 --targets DF1K-B001 --minutes 15
 
-# 3) Full closed-book rollout with Protein-Folding-Skills (all remaining settings follow official Dream-Folding-Bench defaults)
-./dfb --docker run   -a "$SKILL_AGENT"   -m vertex/gemini-4-neon   --effort XHIGH   -d /path/to/dfb_datasets/batch200_v1   --setting closed-book   --evaluator geometry,physics   --minutes 180   -n 24 --start-gap 30
+python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_smoke_DF1K-B001" --targets DF1K-B001
+
+# 3) Full 50-task closed-book rollout (ALL official settings explicit; NO --prune-mb so full trajectories stay intact)
+./dfb --docker run   -a "$SKILL_AGENT" -m vertex/gemini-4-neon --effort XHIGH   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_v1_gemini_neon_xhigh_skills   --setting closed-book --evaluator geometry,physics --isolation sandbox   --max-turns 400 --rerun paper -k 1 --minutes 180 -n 24 --start-gap 30
+
+# 4) Verify 50/50 complete trajectories BEFORE moving on to Batch 2 (batch200_v1)
+python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_v1_gemini_neon_xhigh_skills"
 ```
 
 > **Important notes for `./dfb --docker`**:
-> - Pass `-d /path/to/dfb_datasets/<batch>` directly on the CLI (do **not** use `-c rollout/gemini_neon_xhigh.toml` with `--docker`, because `dfbench/docker.py` only auto-mounts paths passed on the CLI and does not mount `dataset` paths inside a `.toml` file; `rollout/gemini_neon_xhigh.toml` is for native host `./dfb run -c` only).
-> - All full trajectories, `/work` artifacts, `model.pdb`, and automatic official scores (`units.jsonl`) are written to `runs/<run_name>/` inside your `dream-folding-bench` checkout. Re-running the same command resumes unfinished targets automatically.
+> - Pass `-d <DATASET_DIR>` and `-o <RUNS_DIR>` explicitly on the CLI (do **not** use `-c rollout/gemini_neon_xhigh.toml` with `--docker`, because `dfbench/docker.py` only auto-mounts paths passed on the CLI; `rollout/gemini_neon_xhigh.toml` is for native host `./dfb run -c` only).
+> - Every target's **complete trajectory** is preserved under `$RUNS_DIR/<run_name>/`: `sessions/tNNN.trace/{raw.jsonl, events.jsonl, network.log, result.json, models/, evaluations/}`, `sessions/tNNN/` (full workspace including `core.py`/`model.pdb`), `sessions/tNNN.private/home/.gemini/GEMINI.md`, `targets.json`, `run.json`, and official scores in `units.jsonl`. Re-running the same command resumes unfinished targets automatically.
+> - Once Batch 1 (`batch50_v1`) passes `verify_dfb_run.py` cleanly, repeat with `--batch batch200_v1`.
 
 ### 2B. Alternative: Run via `rollout/` for custom OpenAI-compatible / vLLM endpoints
 
