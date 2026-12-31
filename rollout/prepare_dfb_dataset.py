@@ -146,7 +146,7 @@ def main():
         f'--setting closed-book --isolation {isolation} --targets {first_target} --minutes 1\n'
     )
 
-    print(f"# 2) 1-target real model + Skill test ({first_target}, 180 min full comparison; change --minutes 15 for quick smoke)")
+    print(f"# 2) 1-target full official run ({first_target}, 180 min; omit if launching all {len(targets)} tasks directly)")
     print(
         f'./dfb --docker run \\\n'
         f'  -a "{skill_agent}" \\\n'

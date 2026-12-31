@@ -7,7 +7,7 @@
   1. 将三模块 Skill 直接嵌入 `{PRIVATE}/home/.gemini/config/agents/solo.md`（紧接官方 `<identity>` 与 `<work_efficiently>` 之后）；
   2. 在 `env` 中增加 `PYTHONPATH=/opt/dfb/evaluators/openmm`，确保 `--evaluator geometry,physics` 会话内可直接 `import openmm`（OpenMM 8.6.1）。
 - `stream.py`：逐字节取自官方 `Dream-Folding-Bench @ 9155eb6b` 的 `agents/antigravity/stream.py`（`agent.json` 通过 `"stream": "stream.py:events"` 调用）。
-- `skills_antigravity_dfb.md`：与 `agent.json` 内嵌内容一致的可读三模块 Skill 文档（模块 1 适配 `agy` 5 工具并明确禁止 `sleep` 轮询；模块 2 逐字符原样保留；模块 3 仅增 3 行 OpenMM 路径引导）。
+- `skills_antigravity_dfb.md`：与 `agent.json` 内嵌内容一致的可读三模块 Skill 文档（模块 1 适配 `agy` 5 工具并明确禁止 `sleep` 与 `manage_task(status)` 循环轮询、要求配 `NotificationTimeoutSeconds=300` 并在有活跃后台任务时结束本轮等 `<SYSTEM_MESSAGE>` 唤醒；模块 2 逐字符原样保留；模块 3 仅增 3 行 OpenMM 路径引导）。
 
 ## 使用前必须完成的 3 件事
 1. **构建带 `antigravity` 的官方镜像**（默认 `docker/build.sh` 不含 `agy`）：
