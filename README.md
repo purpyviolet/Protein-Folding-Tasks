@@ -15,14 +15,12 @@ Closed-book biological protein folding tasks, benchmark-aligned offline rollout 
 
 ## Standard Rollout Target (Model, Harness, Skills & Official Settings)
 
-- **Harness (`-a`)**: `/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json` — official `gemini-cli` (built into `dream-folding-bench:1.0.0`) pre-wired with [purpyviolet/Protein-Folding-Skills](https://github.com/purpyviolet/Protein-Folding-Skills) (`5fe7bae`, 3 modules injected into `{PRIVATE}/home/.gemini/GEMINI.md` + `PYTHONPATH=/opt/dfb/evaluators/openmm`). *(Use `-a gemini-cli` if you also want a no-skill baseline.)*
-- **Model (`-m`)**: `gemini-4-neon` — pick the provider matching your credentials:
-  - **Vertex AI (paper-verified primary path)**: `vertex/gemini-4-neon` (`gcloud auth application-default login` + `GOOGLE_CLOUD_PROJECT`)
-  - **Gemini API Key**: `google/gemini-4-neon` (`GEMINI_API_KEY`)
-  - **Custom proxy / gateway**: configure `DFB_PROVIDERS` per upstream `docs/models.md`
-- **Reasoning Effort (`--effort`)**: `XHIGH`
-- **Official Benchmark Settings (pass all explicitly on CLI so nothing depends on host defaults)**: `--setting closed-book --evaluator geometry,physics --minutes 180 --isolation sandbox --max-turns 400 --rerun paper -k 1 -n 24 --start-gap 30` (1 physical CPU core per session; adjust `-n` to available cores/quota; **do NOT set `--prune-mb`** so full traces + workspaces are kept intact; interrupted runs resume cleanly on re-run)
-- **Rollout Order**: **Start with Batch 1 (`batch50_v1`, 50 tasks `DF1K-B001`–`DF1K-B050`) first.** Verify 50/50 complete trajectories with `rollout/verify_dfb_run.py` before launching Batch 2 (`batch200_v1`).
+Two skill-enabled official Dream-Folding-Bench harnesses are provided (both pre-wired with [purpyviolet/Protein-Folding-Skills](https://github.com/purpyviolet/Protein-Folding-Skills) `5fe7bae` + `PYTHONPATH=/opt/dfb/evaluators/openmm`):
+- **Antigravity CLI (default for Antigravity-aligned trajectory collection)**: `rollout/antigravity-skills/agent.json` (`agy 1.5.18`, 5 native tools `read_file / write_file / edit_file / run_command / manage_task`, async background wakeup, Skills embedded in `solo.md`, requires `docker/build.sh --agents antigravity`, `--isolation container`, lowercase `--effort xhigh`)
+- **Gemini CLI (paper baseline harness)**: `rollout/gemini-cli-skills/agent.json` (`gemini-cli 0.71.1`, Skills in `GEMINI.md`, `--isolation sandbox`, `--effort XHIGH`)
+- **Model (`-m`)**: `gemini-4-neon` with your provider (`vertex/gemini-4-neon`, `google/gemini-4-neon`, or custom `DFB_PROVIDERS` e.g. `mr/gemini-4-neon` with `apis: ["gemini"]`)
+- **Official Benchmark Settings (pass all explicitly on CLI)**: `--setting closed-book --evaluator geometry,physics --minutes 180 --rerun paper -k 1 -n 12 --start-gap 30` (1 physical CPU core per session; **do NOT set `--prune-mb`** so full traces + workspaces stay intact)
+- **Rollout Order**: **Start with `DF1K-B001` comparison, then Batch 1 (`batch50_v1`, 50 tasks `DF1K-B001`–`DF1K-B050`) first.** Verify 50/50 complete trajectories with `rollout/verify_dfb_run.py` before launching Batch 2 (`batch200_v1`).
 
 ## Repository Layout
 
@@ -35,12 +33,17 @@ Protein-Folding-Tasks/
 │   └── batch200_v1/               # Batch 2 (after Batch 1 verified): 200 tasks (DF1K-B051..DF1K-B250)
 │       ├── agent_inputs/          # Strictly anonymous closed-book inputs (set.json, tasks.json/.jsonl, prompt.txt)
 │       └── examiner_only/         # Examiner-side scoring scripts (grade_batch200.py), pinned scorer & 200 references
-├── rollout/                       # Rollout configs, skill-enabled agent.json, prep/audit scripts & fallback driver
+├── rollout/                       # Rollout configs, skill-enabled agent.json bundles, prep/audit scripts & fallback driver
 │   ├── README.zh-CN.md
 │   ├── prepare_dfb_dataset.py     # Verifies SHA256SUMS, builds dataset dir & prints exact machine-specific commands
-│   ├── verify_dfb_run.py          # Audits complete trajectory files (raw.jsonl, events.jsonl, network.log, GEMINI.md, model.pdb)
-│   ├── gemini-cli-skills/         # Official gemini-cli agent.json pre-wired with purpyviolet/Protein-Folding-Skills
-│   │   ├── agent.json             # Pass to `./dfb --docker run -a .../rollout/gemini-cli-skills/agent.json`
+│   ├── verify_dfb_run.py          # Audits complete trajectory files (supports both antigravity solo.md & gemini-cli GEMINI.md)
+│   ├── antigravity-skills/        # Official Antigravity CLI (agy 1.5.18) pre-wired with Protein-Folding-Skills
+│   │   ├── agent.json             # Pass to `./dfb --docker run -a .../rollout/antigravity-skills/agent.json --isolation container --effort xhigh`
+│   │   ├── stream.py              # Verbatim upstream Dream-Folding-Bench 9155eb6b antigravity stream parser
+│   │   ├── skills_antigravity_dfb.md
+│   │   └── README.zh-CN.md
+│   ├── gemini-cli-skills/         # Official gemini-cli (0.71.1) pre-wired with Protein-Folding-Skills
+│   │   ├── agent.json             # Pass to `./dfb --docker run -a .../rollout/gemini-cli-skills/agent.json --isolation sandbox --effort XHIGH`
 │   │   ├── skills_official_dfb.md # Readable 3-module skill bundle embedded in agent.json
 │   │   └── README.zh-CN.md
 │   ├── gemini_neon_xhigh.toml     # Native host `./dfb run -c` job config (NOT for `--docker` with external dataset)
@@ -61,47 +64,47 @@ Follow the official [google-research/dream-folding-bench](https://github.com/goo
 git clone -c core.autocrlf=false https://github.com/google-research/dream-folding-bench.git
 cd dream-folding-bench
 git switch --detach 9155eb6b33553d38b9bc377331c68e477ec54b61
-docker/build.sh          # builds dream-folding-bench:1.0.0 and dream-folding-bench-session:1.0.0
-docker/check_image.sh    # optional official self-check
-./dfb --docker doctor    # check host readiness (official sandbox requires Linux kernel >= 6.12 / Landlock v6)
-./dfb --docker providers # verify your Vertex AI / Gemini API / custom provider credentials
+docker/build.sh --agents antigravity  # builds dream-folding-bench:1.0.0 and dream-folding-bench-session:1.0.0 with agy 1.5.18
+docker/check_image.sh                 # optional official self-check
+./dfb --docker doctor --isolation container  # check host readiness (official sandbox requires Linux kernel >= 6.12 / Landlock v6)
+./dfb --docker providers              # verify your Vertex AI / Gemini API / custom provider credentials
 ```
 
 *(Closed-book mode requires **no** PDB mirror or sequence databases. If `./dfb --docker doctor` reports Linux kernel < 6.12, either run on a Linux >= 6.12 host or use Option 2B below, which runs on any Linux Docker host.)*
 
-### 2A. Recommended: Run Batch 1 (`batch50_v1`, 50 tasks) FIRST with `gemini-cli-skills` + `gemini-4-neon` (`XHIGH`)
+### 2A. Recommended: Run `DF1K-B001` comparison & Batch 1 (`batch50_v1`) with `antigravity-skills` (`agy`) + `gemini-4-neon` (`xhigh`)
 
-Run the zero-dependency helper script first — it verifies `SHA256SUMS.txt`, builds the dataset directory, and prints exact commands with **your machine's absolute paths and all explicit CLI flags** (so nothing relies on host defaults):
+Run the zero-dependency helper script first — it verifies `SHA256SUMS.txt`, builds the dataset directory, and prints exact commands with **your machine's absolute paths and all explicit CLI flags** (pass `--harness gemini-cli` if running the Gemini CLI baseline):
 
 ```bash
-# In the Protein-Folding-Tasks checkout (use --provider google if using GEMINI_API_KEY instead of Vertex AI)
-python3 rollout/prepare_dfb_dataset.py --batch batch50_v1 --out-dir ~/dfb_datasets/batch50_v1 --provider vertex
+# In the Protein-Folding-Tasks checkout (set --provider mr / vertex / google to match your credentials)
+python3 rollout/prepare_dfb_dataset.py --batch batch50_v1 --harness antigravity --out-dir ~/dfb_datasets/batch50_v1 --provider mr
 ```
 
 Then run the printed commands from your `dream-folding-bench` checkout (if host `python3` is `< 3.11`, prefix with `DFB_PYTHON=/path/to/python3.11+`):
 
 ```bash
-SKILL_AGENT=/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json
+SKILL_AGENT=/path/to/Protein-Folding-Tasks/rollout/antigravity-skills/agent.json
 DATASET_DIR=~/dfb_datasets/batch50_v1
 RUNS_DIR=~/dfb_datasets/batch50_v1_runs
 
 # 0) Verify skill agent.json & container readiness (0 API cost)
 ./dfb --docker agents "$SKILL_AGENT"
-./dfb --docker doctor -a "$SKILL_AGENT"
+./dfb --docker doctor -a "$SKILL_AGENT" --isolation container
 
 # 1) 1-target zero-cost pipeline smoke test
-./dfb --docker run -a baseline-extended -m none -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_baseline_smoke --setting closed-book --targets DF1K-B001 --minutes 1
+./dfb --docker run -a baseline-extended -m none -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_baseline_smoke_container --setting closed-book --isolation container --targets DF1K-B001 --minutes 1
 
-# 2) 1-target real model + Skill smoke test (verifies credentials + GEMINI.md Skill + OpenMM + XHIGH)
-./dfb --docker run   -a "$SKILL_AGENT" -m vertex/gemini-4-neon --effort XHIGH   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_smoke_DF1K-B001   --setting closed-book --evaluator geometry,physics --isolation sandbox   --max-turns 400 --rerun paper -k 1 --targets DF1K-B001 --minutes 15
+# 2) DF1K-B001 180-min full comparison (Antigravity CLI + Protein-Folding-Skills; lowercase --effort xhigh)
+./dfb --docker run   -a "$SKILL_AGENT" -m mr/gemini-4-neon --effort xhigh   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_v1_DF1K-B001_180m_antigravity_xhigh_skills   --setting closed-book --evaluator geometry,physics --isolation container   --rerun paper -k 1 --targets DF1K-B001 --minutes 180
 
-python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_smoke_DF1K-B001" --targets DF1K-B001
+python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_v1_DF1K-B001_180m_antigravity_xhigh_skills" --targets DF1K-B001
 
 # 3) Full 50-task closed-book rollout (ALL official settings explicit; NO --prune-mb so full trajectories stay intact)
-./dfb --docker run   -a "$SKILL_AGENT" -m vertex/gemini-4-neon --effort XHIGH   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_v1_gemini_neon_xhigh_skills   --setting closed-book --evaluator geometry,physics --isolation sandbox   --max-turns 400 --rerun paper -k 1 --minutes 180 -n 24 --start-gap 30
+./dfb --docker run   -a "$SKILL_AGENT" -m mr/gemini-4-neon --effort xhigh   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_v1_antigravity_xhigh_skills   --setting closed-book --evaluator geometry,physics --isolation container   --rerun paper -k 1 --minutes 180 -n 12 --start-gap 30
 
 # 4) Verify 50/50 complete trajectories BEFORE moving on to Batch 2 (batch200_v1)
-python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_v1_gemini_neon_xhigh_skills"
+python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_v1_antigravity_xhigh_skills"
 ```
 
 > **Important notes for `./dfb --docker`**:

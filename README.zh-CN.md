@@ -19,14 +19,12 @@
 
 ## 二、指定 Rollout 模型、Harness、Skill 与官方对齐 Setting
 
-- **Harness + Skill（`-a`）**：`/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json` —— 基于官方 `gemini-cli` 预集成 [purpyviolet/Protein-Folding-Skills](https://github.com/purpyviolet/Protein-Folding-Skills)（commit `5fe7bae` 三模块，自动写入 `{PRIVATE}/home/.gemini/GEMINI.md` 并配置 `PYTHONPATH=/opt/dfb/evaluators/openmm`，已去除旧容器 `/work`/`mcp__bench` 冲突）。*（如需做无 Skill 对照基线，改为 `-a gemini-cli` 即可。）*
-- **模型（`-m`）**：`gemini-4-neon`，按手头实际调用资源任选以下 Provider 之一：
-  - **Vertex AI（官方论文验证路径，优先推荐）**：`vertex/gemini-4-neon`（`gcloud auth application-default login` + `GOOGLE_CLOUD_PROJECT`）
-  - **Gemini API Key**：`google/gemini-4-neon`（`export GEMINI_API_KEY=...`）
-  - **自定义代理/中转**：按官方 `docs/models.md` 通过 `DFB_PROVIDERS` 指向自定义 JSON 配置
-- **推理强度（`--effort`）**：`XHIGH`
-- **其余全部 Setting 显式传参对齐官方 Bench（不依赖宿主机隐式默认值）**：`--setting closed-book --evaluator geometry,physics --minutes 180 --isolation sandbox --max-turns 400 --rerun paper -k 1 -n 24 --start-gap 30`（每题 1 物理核；并发 `-n` 可按机器空闲核数与配额下调；**不要传 `--prune-mb`** 以完整保留全部轨迹与工作区；中断后重跑同一命令会自动断点续跑）
-- **分批推进顺序**：**先打第一批 50 题（`batch50_v1`，`DF1K-B001`–`DF1K-B050`）**，用 `rollout/verify_dfb_run.py` 验收 50/50 完整轨迹全部无误后，再启动第二批 200 题（`batch200_v1`）。
+仓库同时提供两套已预集成 [purpyviolet/Protein-Folding-Skills](https://github.com/purpyviolet/Protein-Folding-Skills)（commit `5fe7bae` 三模块 + `PYTHONPATH=/opt/dfb/evaluators/openmm`）的官方 Harness 描述：
+- **Antigravity CLI（默认，面向后续 Qwen 接 Antigravity 轨迹对齐）**：`rollout/antigravity-skills/agent.json`（`agy 1.5.18`，5 个原生工具 `read_file / write_file / edit_file / run_command / manage_task` + 后台任务异步唤醒，Skill 嵌入 `solo.md`，需 `docker/build.sh --agents antigravity`、`--isolation container`、小写 `--effort xhigh`）
+- **Gemini CLI（论文基线对照）**：`rollout/gemini-cli-skills/agent.json`（`gemini-cli 0.71.1`，Skill 注入 `GEMINI.md`，`--isolation sandbox`、`--effort XHIGH`）
+- **模型（`-m`）**：`gemini-4-neon`，按手头实际调用资源选择 Provider：`mr/gemini-4-neon`（自定义 `DFB_PROVIDERS`，`apis: ["gemini"]`）、`vertex/gemini-4-neon`（Vertex AI ADC）或 `google/gemini-4-neon`（`GEMINI_API_KEY`）
+- **其余全部 Setting 显式传参对齐官方 Bench**：`--setting closed-book --evaluator geometry,physics --minutes 180 --rerun paper -k 1 -n 12 --start-gap 30`（每题 1 物理核；并发 `-n` 按机器核数与配额调整；**不要传 `--prune-mb`** 以完整保留全部轨迹与工作区）
+- **分批推进顺序**：**先跑 `DF1K-B001` 与 `gemini-cli` 同题对照，再打第一批 50 题（`batch50_v1`，`DF1K-B001`–`DF1K-B050`）**，用 `rollout/verify_dfb_run.py` 验收 50/50 完整轨迹无误后，再启动第二批 200 题（`batch200_v1`）。
 
 ---
 
@@ -42,11 +40,16 @@ Protein-Folding-Tasks/
 │       ├── agent_inputs/          # 【模型/Rollout 端唯一可见目录】set.json, tasks.json/.jsonl, prompt.txt, manifest.json
 │       └── examiner_only/         # 【考官端专用！】含 grade_batch200.py、固定上游评分源码与 200 份参考 PDB
 ├── rollout/                       # Rollout 配置、带 Skill 的官方 agent.json、准备/验收脚本与兜底驱动
-│   ├── README.zh-CN.md            # 详细接入指南（官方 ./dfb --docker 与自定义 OpenAI/vLLM 两种方式）
+│   ├── README.zh-CN.md            # 详细接入指南（Antigravity CLI / Gemini CLI / 自定义 OpenAI 驱动）
 │   ├── prepare_dfb_dataset.py     # 一键校验 SHA256SUMS、组装数据集并输出带本机绝对路径与全显式参数的命令
-│   ├── verify_dfb_run.py          # 一键验收完整轨迹（raw.jsonl / events.jsonl / network.log / GEMINI.md / model.pdb / units.jsonl）
-│   ├── gemini-cli-skills/         # 预集成 purpyviolet/Protein-Folding-Skills 的官方 gemini-cli 配置
-│   │   ├── agent.json             # 直接传给 `./dfb --docker run -a .../rollout/gemini-cli-skills/agent.json`
+│   ├── verify_dfb_run.py          # 一键验收完整轨迹（兼容 antigravity solo.md 与 gemini-cli GEMINI.md）
+│   ├── antigravity-skills/        # 预集成 Protein-Folding-Skills 的官方 Antigravity CLI (agy 1.5.18) 配置
+│   │   ├── agent.json             # 传给 `./dfb --docker run -a .../rollout/antigravity-skills/agent.json --isolation container --effort xhigh`
+│   │   ├── stream.py              # 上游 Dream-Folding-Bench 9155eb6b 原版 antigravity 流解析器
+│   │   ├── skills_antigravity_dfb.md
+│   │   └── README.zh-CN.md
+│   ├── gemini-cli-skills/         # 预集成 Protein-Folding-Skills 的官方 gemini-cli (0.71.1) 配置
+│   │   ├── agent.json             # 传给 `./dfb --docker run -a .../rollout/gemini-cli-skills/agent.json --isolation sandbox --effort XHIGH`
 │   │   ├── skills_official_dfb.md # 与 agent.json 内嵌逐字节一致的三模块 Skill 文档
 │   │   └── README.zh-CN.md        # 适配说明与免费核验命令
 │   ├── gemini_neon_xhigh.toml     # 宿主机原生 `./dfb run -c` 作业模板（注意：不用于 --docker 外部数据集）
@@ -71,48 +74,48 @@ Protein-Folding-Tasks/
 git clone -c core.autocrlf=false https://github.com/google-research/dream-folding-bench.git
 cd dream-folding-bench
 git switch --detach 9155eb6b33553d38b9bc377331c68e477ec54b61
-docker/build.sh          # 构建官方 dream-folding-bench:1.0.0 与 dream-folding-bench-session:1.0.0
-docker/check_image.sh    # 可选：运行官方镜像完整性自检
-./dfb --docker doctor    # 必检：确认宿主机环境（官方沙箱要求 Linux 内核 >= 6.12 / Landlock v6）
-./dfb --docker providers # 必检：确认当前凭据（Vertex AI / Gemini API / 自定义 provider）已就绪
+docker/build.sh --agents antigravity         # 构建含 agy 1.5.18 的官方镜像（仅跑 gemini-cli 可省略 --agents）
+docker/check_image.sh                        # 可选：运行官方镜像完整性自检
+./dfb --docker doctor --isolation container  # 必检：确认宿主机环境（官方沙箱要求 Linux 内核 >= 6.12 / Landlock v6）
+./dfb --docker providers                     # 必检：确认当前凭据（MR / Vertex AI / Gemini API）已就绪
 ```
 
 > - 闭卷模式（`--setting closed-book`）**无需下载** PDB 镜像或序列数据库，构建完官方镜像即可运行。
-> - **低内核兜底**：若 `./dfb --docker doctor` 提示宿主机 Linux 内核 `< 6.12`（不支持 Landlock v6），请换用 `>= 6.12` 宿主机，或改用下方 **2B 备选方式**（同样基于官方 `dream-folding-bench-session:1.0.0` 镜像，无内核版本限制）。
+> - **低内核兜底**：若 `./dfb --docker doctor` 提示宿主机 Linux 内核 `< 6.12`（不支持 Landlock v6），请换用 `>= 6.12` 宿主机（或 Linux 6.12 虚拟机），或改用下方 **2B 备选方式**（同样基于官方 `dream-folding-bench-session:1.0.0` 镜像，无内核版本限制）。
 
-### 2A. 推荐方式：**先跑第一批 50 题（`batch50_v1`）**，验收 50/50 完整轨迹后再跑第二批
+### 2A. 推荐方式：用 `antigravity-skills`（`agy`）先跑 `DF1K-B001` 同题对照，再跑第一批 50 题（`batch50_v1`）
 
-先在 `Protein-Folding-Tasks` 仓库运行零依赖准备脚本——它会自动校验 `SHA256SUMS.txt`、组装数据集，并输出**带合作者本机绝对路径与全部显式参数的完整命令**（彻底消除“我电脑有默认配置、对方机器没有”的问题）：
+先在 `Protein-Folding-Tasks` 仓库运行零依赖准备脚本——它会自动校验 `SHA256SUMS.txt`、组装数据集，并输出**带合作者本机绝对路径与全部显式参数的完整命令**（如需切回 `gemini-cli`，加 `--harness gemini-cli`）：
 
 ```bash
-# 在 Protein-Folding-Tasks 目录运行（若用 GEMINI_API_KEY 改为 --provider google）
-python3 rollout/prepare_dfb_dataset.py --batch batch50_v1 --out-dir ~/dfb_datasets/batch50_v1 --provider vertex
+# 在 Protein-Folding-Tasks 目录运行（--provider 按实际配置填 mr / vertex / google）
+python3 rollout/prepare_dfb_dataset.py --batch batch50_v1 --harness antigravity --out-dir ~/dfb_datasets/batch50_v1 --provider mr
 ```
 
 随后切到 `dream-folding-bench` 目录直接复制执行脚本输出的命令（若宿主机默认 `python3` 版本 `< 3.11`，在 `./dfb` 前加 `DFB_PYTHON=/path/to/python3.11+`）：
 
 ```bash
-SKILL_AGENT=/path/to/Protein-Folding-Tasks/rollout/gemini-cli-skills/agent.json
+SKILL_AGENT=/path/to/Protein-Folding-Tasks/rollout/antigravity-skills/agent.json
 DATASET_DIR=~/dfb_datasets/batch50_v1
 RUNS_DIR=~/dfb_datasets/batch50_v1_runs
 
 # 0) 免费核验带 Skill 的 agent.json 与容器启动（预期 problems: none）
 ./dfb --docker agents "$SKILL_AGENT"
-./dfb --docker doctor -a "$SKILL_AGENT"
+./dfb --docker doctor -a "$SKILL_AGENT" --isolation container
 
 # 1) 1 题零费用烟测（验证 Docker + 数据集 + 官方自动评分全链路）
-./dfb --docker run -a baseline-extended -m none -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_baseline_smoke --setting closed-book --targets DF1K-B001 --minutes 1
+./dfb --docker run -a baseline-extended -m none -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_baseline_smoke_container --setting closed-book --isolation container --targets DF1K-B001 --minutes 1
 
-# 2) 1 题真实模型 + Skill 烟测（确认凭据 + GEMINI.md Skill 注入 + OpenMM + XHIGH 正常出轨迹）
-./dfb --docker run   -a "$SKILL_AGENT" -m vertex/gemini-4-neon --effort XHIGH   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_smoke_DF1K-B001   --setting closed-book --evaluator geometry,physics --isolation sandbox   --max-turns 400 --rerun paper -k 1 --targets DF1K-B001 --minutes 15
+# 2) DF1K-B001 180 分钟完整对照（Antigravity CLI + Protein-Folding-Skills；注意小写 --effort xhigh）
+./dfb --docker run   -a "$SKILL_AGENT" -m mr/gemini-4-neon --effort xhigh   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_v1_DF1K-B001_180m_antigravity_xhigh_skills   --setting closed-book --evaluator geometry,physics --isolation container   --rerun paper -k 1 --targets DF1K-B001 --minutes 180
 
-python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_smoke_DF1K-B001" --targets DF1K-B001
+python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_v1_DF1K-B001_180m_antigravity_xhigh_skills" --targets DF1K-B001
 
-# 3) 烟测 ok=true 后，启动第一批 50 题正式闭卷 Rollout（全部参数显式传入，不传 --prune-mb 保留完整轨迹）
-./dfb --docker run   -a "$SKILL_AGENT" -m vertex/gemini-4-neon --effort XHIGH   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_v1_gemini_neon_xhigh_skills   --setting closed-book --evaluator geometry,physics --isolation sandbox   --max-turns 400 --rerun paper -k 1 --minutes 180 -n 24 --start-gap 30
+# 3) 对照验收通过后，启动第一批 50 题正式闭卷 Rollout（不传 --prune-mb 保留完整轨迹）
+./dfb --docker run   -a "$SKILL_AGENT" -m mr/gemini-4-neon --effort xhigh   -d "$DATASET_DIR" -o "$RUNS_DIR" --name batch50_v1_antigravity_xhigh_skills   --setting closed-book --evaluator geometry,physics --isolation container   --rerun paper -k 1 --minutes 180 -n 12 --start-gap 30
 
 # 4) 跑完自动验收 50/50 完整轨迹与评分（全部 ok=true 后再用 --batch batch200_v1 跑第二批）
-python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_v1_gemini_neon_xhigh_skills"
+python3 /path/to/Protein-Folding-Tasks/rollout/verify_dfb_run.py   --batch batch50_v1 --run-dir "$RUNS_DIR/batch50_v1_antigravity_xhigh_skills"
 ```
 
 > **使用 `./dfb --docker` 的关键注意事项**：
